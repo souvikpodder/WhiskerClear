@@ -1,8 +1,8 @@
 # Whisker Clear
 
-Remove wild plants, loose rocks and exposed terrain in Whiskerwood. Drag to select an area, scroll to set its depth and confirm with Enter. Use a separate save. Terrain editing is experimental and has no undo.
+Remove wild trees, bushes and exposed terrain in Whiskerwood. Drag to select an area, scroll to set its depth and confirm with Enter. Use a separate save. Terrain editing is experimental and has no undo.
 
-This repository contains source code. The Workshop package is unpublished. Building the companion requires separately supplied UE4SS files and a matching compiled clearrefresh.dll. The packaging scripts verify the pinned builds.
+This repository contains source code. [Subscribe on Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3866371890). Building the companion requires separately supplied UE4SS files and a matching compiled clearrefresh.dll. The packaging scripts verify the pinned builds.
 
 ### Windows Workshop setup
 
@@ -15,7 +15,7 @@ Build the combined package with [Build-Junction.ps1](setup/junction/Build-Juncti
 A standalone mod for Whiskerwood **0.7.216.0**. Save a separate copy of your colony first. There is no undo.
 
 1. Click the **gold cleaning icon** beside the trash can on the bottom toolbar, or press **Alt + C** or **F7**. The label **Whisker Clear** appears above the icon on hover.
-2. Click a wild tree, berry bush, wild flax, loose rocks, decorative mine timbers or an exposed terrain block. A plain click replaces your selection.
+2. Click a wild tree, bush or an exposed terrain block. A plain click replaces your selection.
 3. **Shift-click** to add targets or deselect individual ones. Objects have X markers and terrain has block outlines.
 4. Review the selection and click **Delete** or press **Enter**. **Esc**, **Cancel**, right-click, Alt + C or F7 exits without deleting.
 
@@ -49,10 +49,9 @@ Temporary walls and floors share one nonblocking actor per affected solid cell. 
 
 ## Limits
 
-- Wild plants and surface rocks yield no resources. The tool rechecks targets on confirmation. If a harvesting job starts or a target changes type, the batch is cancelled.
-- Mine timbers are decorative. Clear hides them for the selected tile, including shared posts. The mod remembers hidden tiles per colony. A terrain rebuild can bring those visuals back.
+- Wild trees and bushes yield no resources. The tool rechecks targets on confirmation. If a harvesting job starts or a target changes type, the batch is cancelled.
 - Crops, buildings, working ladders, Whiskers and loose item piles are excluded.
-- Removing or disabling the mod does not undo cleared plants or rocks. If scenery lingers, save a separate copy and reload.
+- Removing or disabling the mod does not undo cleared plants or terrain. If scenery lingers, save a separate copy and reload.
 
 ## Build
 
@@ -74,7 +73,7 @@ The first command compiles and runs editor tests. The second also cooks and vali
 
 On the Whisker Clear map actor, `ClearCutCells` holds the confirmed local terrain indices. Read each as `x + width * (y + height * z)`, with a zero-based index and no world origin offset. The actor increments `ClearCutSequence` once after completing the batch. Cancellations, failed validation and non-terrain edits publish nothing.
 
-An optional renderer companion can read the cells on the game thread, submit the redraw and set `ClearCutAck` to the sequence it consumed. Acknowledged cells are discarded at the next confirmed terrain edit. Until then, rapid edits accumulate in order. If adding a batch would take the backlog beyond 1,024 cells, the actor keeps the newest batch and drops the previous backlog. Existing fallback visuals remain available when the companion is absent. All three fields belong to this actor's lifetime and are independent of save data.
+The Windows companion can read the cells on the game thread, submit the redraw and set `ClearCutAck` to the sequence it consumed. Acknowledged cells are discarded at the next confirmed terrain edit. Until then, rapid edits accumulate in order. If adding a batch would take the backlog beyond 1,024 cells, the actor keeps the newest batch and drops the previous backlog. Existing fallback visuals remain available when the companion is absent. All three fields belong to this actor's lifetime and are independent of save data.
 
 ### Tests
 

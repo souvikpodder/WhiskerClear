@@ -2,7 +2,7 @@ Whisker Clear 1.9.0
 For Whiskerwood 0.7.216.0
 
 Click the gold cleaning icon beside the trash can or press Alt + C or F7.
-Click a wild plant, loose rocks, decorative mine timbers or an exposed block.
+Click a wild tree, bush or exposed block.
 Shift-click to add or remove targets. A plain click replaces the selection.
 Check the terrain outlines and object X markers before confirming.
 Click Delete or press Enter to confirm. Esc, Cancel or right-click cancels.
@@ -22,8 +22,7 @@ and the side. It never automatically saves or reloads.
 If terrain, collision or paths look wrong, save to a separate slot and
 reload that copy. Keep the original save.
 
-There is no undo or resource drop. Decorative mine timbers are hidden for
-this colony, including shared posts. Terrain rebuilds can bring them back.
+There is no undo or resource drop.
 Crops, reserved plants, buildings, ladders and Whiskers are excluded.
 
 Alt + C is fixed. Change the additional F7 shortcut under Settings > Keybindings > Whisker Clear.

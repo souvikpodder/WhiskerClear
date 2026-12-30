@@ -22,7 +22,7 @@ $instructions=[IO.File]::ReadAllText("$Plugin\README.txt")
 $old='Deep cuts require Play-With-Clear.cmd.'
 if(!$instructions.Contains($old)){throw 'Review deep-cut instructions in the plugin README.'}
 $new=@'
-Deep cuts require the optional Windows companion.
+Deep cuts require the Windows companion.
 Close Whiskerwood. Read Companion\README.md and run Companion\Setup.cmd
 once from the installed Workshop item. Start the game normally in Steam.
 This enables UE4SS for every launch and runs DLL and Lua updates from
