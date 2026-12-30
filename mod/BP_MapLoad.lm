@@ -268,10 +268,12 @@ on ReceiveTick(dt: float) {
         MountButton()
     }
     if CanUseShortcut {
-        let alt = Player.IsInputKeyDown("LeftAlt") || Player.IsInputKeyDown("RightAlt")
+        // A complete chord may be pressed and released between two frames.
+        let alt = ModifierActive("LeftAlt", "RightAlt")
         if alt {
-            let blocked = Player.IsInputKeyDown("LeftControl") || Player.IsInputKeyDown("RightControl") || Player.IsInputKeyDown("LeftShift") || Player.IsInputKeyDown("RightShift")
-            CheckAltClear(Player.IsInputKeyDown("C"), Player.WasInputKeyJustPressed("C"), blocked)
+            let ctrlHeld = ModifierActive("LeftControl", "RightControl")
+            let shiftHeld = ModifierActive("LeftShift", "RightShift")
+            CheckAltClear(Player.IsInputKeyDown("C"), Player.WasInputKeyJustPressed("C"), ctrlHeld || shiftHeld)
         } else {
             CheckShortcut(Player.IsInputKeyDown(Shortcut), Player.WasInputKeyJustPressed(Shortcut))
         }
@@ -299,6 +301,10 @@ on ReceiveTick(dt: float) {
             UpdateMarkers()
         }
     }
+}
+
+private fn ModifierActive(leftKey: Key, rightKey: Key) -> bool {
+    return Player.IsInputKeyDown(leftKey) || Player.IsInputKeyDown(rightKey) || Player.WasInputKeyJustPressed(leftKey) || Player.WasInputKeyJustPressed(rightKey)
 }
 
 // Also catch a short press released between frames. A held key must
