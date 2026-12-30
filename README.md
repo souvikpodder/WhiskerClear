@@ -1,3 +1,5 @@
+<a href="assets/icon.jpg"><img src="assets/icon.jpg" width="160" align="right" alt="Whisker Clear cover"></a>
+
 # Whisker Clear
 
 Remove wild trees, bushes and exposed terrain in Whiskerwood. Drag to select an area, scroll to set its depth and confirm with Enter. Use a separate save. Terrain editing is experimental and has no undo.
@@ -9,6 +11,16 @@ This repository contains source code. [Subscribe on Steam Workshop](https://stea
 For the combined Workshop package, close the game and run **Companion\Setup.cmd** once from the installed item. This enables UE4SS on every launch and links Clear's Lua and native DLL directly to the subscription. Only enable this for an author you trust. Steam can replace executable code in future updates. Wait for downloads to finish, then launch normally. Run **Companion\Disable.cmd** before unsubscribing. See [compatibility and recovery](setup/junction/README.md).
 
 Build the combined package with [Build-Junction.ps1](setup/junction/Build-Junction.ps1) after building both the Blueprint package and the [runtime package](setup/Build-Setup.ps1). Use a fresh destination. Avoid duplicate local and Workshop copies of Clear.
+
+## Gameplay
+
+Open Clear beside Bulldoze | Drag a two-by-two footprint
+--- | ---
+[![Open Clear beside Bulldoze](assets/gallery/01-Open-Clear.jpg)](assets/gallery/01-Open-Clear.jpg) | [![Drag a two-by-two footprint](assets/gallery/02-Surface.jpg)](assets/gallery/02-Surface.jpg)
+
+Scroll to select three layers | Result after removing 12 blocks
+--- | ---
+[![Scroll to select three layers](assets/gallery/03-Depth.jpg)](assets/gallery/03-Depth.jpg) | [![Result after removing 12 blocks](assets/gallery/04-Result.jpg)](assets/gallery/04-Result.jpg)
 
 ### Controls
 
