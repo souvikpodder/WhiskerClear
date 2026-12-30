@@ -1,7 +1,7 @@
 {
     "Name": "Whisker Clear",
-    "Description": "Press Alt + C or click the cleaning icon beside the trash can, select wild trees, bushes or exposed blocks. Enter confirms. Esc cancels. Experimental terrain deletion is for test saves only.",
-    "Version": "1.9.0",
+    "Description": "Press Alt + C or click the cleaning icon beside the trash can, then drag in Terrain or Wild Resources to select blocks or plants. Enter confirms. Esc cancels. Experimental terrain deletion is for test saves only.",
+    "Version": "1.10.3",
     "CreatedBy": "souvikpodder",
     "EngineVersion": "5.8"
 }

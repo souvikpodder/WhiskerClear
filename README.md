@@ -12,44 +12,54 @@ For the combined Workshop package, close the game and run **Companion\Setup.cmd*
 
 Build the combined package with [Build-Junction.ps1](setup/junction/Build-Junction.ps1) after building both the Blueprint package and the [runtime package](setup/Build-Setup.ps1). Use a fresh destination. Avoid duplicate local and Workshop copies of Clear.
 
+[Changes in 1.10.3](CHANGELOG.md)
+
 ## Gameplay
 
-Open Clear beside Bulldoze | Drag a two-by-two footprint
+Select 30 trees and 12 smaller plants | Drag over 12 surface blocks
 --- | ---
-[![Open Clear beside Bulldoze](assets/gallery/01-Open-Clear.jpg)](assets/gallery/01-Open-Clear.jpg) | [![Drag a two-by-two footprint](assets/gallery/02-Surface.jpg)](assets/gallery/02-Surface.jpg)
+[![Wild Resources preview](assets/gallery/01-Wild.jpg)](assets/gallery/01-Wild.jpg) | [![Four by three footprint](assets/gallery/02-Surface.jpg)](assets/gallery/02-Surface.jpg)
 
-Scroll to select three layers | Result after removing 12 blocks
+Scroll down to select 24 blocks | The same cliff after clearing
 --- | ---
-[![Scroll to select three layers](assets/gallery/03-Depth.jpg)](assets/gallery/03-Depth.jpg) | [![Result after removing 12 blocks](assets/gallery/04-Result.jpg)](assets/gallery/04-Result.jpg)
+[![Two layers selected](assets/gallery/03-Depth.jpg)](assets/gallery/03-Depth.jpg) | [![New cliff after clearing 24 blocks](assets/gallery/04-Result.jpg)](assets/gallery/04-Result.jpg)
 
 ### Controls
 
 A standalone mod for Whiskerwood **0.7.216.0**. Save a separate copy of your colony first. There is no undo.
 
 1. Click the **gold cleaning icon** beside the trash can on the bottom toolbar, or press **Alt + C** or **F7**. The label **Whisker Clear** appears above the icon on hover.
-2. Click a wild tree, bush or an exposed terrain block. A plain click replaces your selection.
-3. **Shift-click** to add targets or deselect individual ones. Objects have X markers and terrain has block outlines.
+2. Choose **Terrain** or **Wild Resources**. Switching tabs cancels the pending selection.
+3. Click or drag a rectangle. **Shift-drag** adds an area. **Shift-click** adds or removes one target. Check the gold outlines before you confirm.
 4. Review the selection and click **Delete** or press **Enter**. **Esc**, **Cancel**, right-click, Alt + C or F7 exits without deleting.
 
 Alt + C is fixed. Change the additional F7 shortcut under **Settings > Keybindings > Whisker Clear**. Choose a free key. The current Bulldoze key, Enter, Esc and Delete are reserved. **Settings > Mods > Whisker Clear - Enable tool** toggles the button and shortcut. Turning it off discards your selection.
 
+## Wild Resources
+
+Drag from a plant or the ground to the opposite corner. Clear selects wild trees, berry bushes and flax at their roots across all elevations in the rectangle. Taller gold boxes mark trees. Scroll up to narrow the selection toward the height of the starting tile. Scroll down to include more levels. Each drag covers up to 1,024 tiles.
+
+Farms and plants with harvesting jobs are skipped. A new job or changed plant cancels the batch at confirmation. Clearing plants gives no drops and leaves the terrain intact. Wild selection works without the terrain companion.
+
 ## Experimental terrain edits
 
-**Clear 1.9.0** supports 3D terrain selection. Use [Play-With-Clear.cmd](Play-With-Clear.cmd) for deep cuts and in-place refresh of cliffs, grass and snow.
+Workshop players should follow the [Windows setup](#windows-workshop-setup) above. The companion enables deeper cuts and refreshes cliffs, grass and snow in place.
 
 Drag over the ground between opposite corners. Each column starts at its own surface, so even on a hillside the initial selection removes just one layer. Scroll down to add depth or up to reduce it, during the drag or after releasing. A 3 × 2 footprint starts with six blocks. At two layers it selects twelve. For a single column, click one terrain block and scroll.
 
-Check the outlines and target count. **Shift-drag** adds to the selection. If an obstruction blocks a new drag, earlier selections remain. Reduce the area or depth and review again before pressing **Enter** to delete. **Esc** cancels.
+Check the outlines and target count. **Gold** marks selected blocks. **Red** marks a blocked column. Clear skips that column for the current drag and keeps valid neighbors. **Shift-drag** adds to the selection and preserves earlier picks. Review the gold outlines before pressing **Enter** to delete. **Esc** cancels.
 
-**Use a separate test save.** For in-place cliff and route updates on this PC, close Whiskerwood and double-click [Play-With-Clear.cmd](Play-With-Clear.cmd). Leave its console open until the game exits. It checks the game, UE4SS and installed files, enables the companion for one session and restores the disabled loader on exit. If interrupted, check that the loader is disabled before starting Steam again.
+Clearing a wild tree also removes its three matching collision cells. If an older version left these above an empty root, confirming a terrain cut removes them along with the selected block. Previewing and cancelling leave the map unchanged.
+
+**Use a separate test save.** For a local development build, close Whiskerwood and double-click [Play-With-Clear.cmd](Play-With-Clear.cmd). Leave its console open until the game exits. It checks the game, UE4SS and installed files, enables the companion for one session and restores the disabled loader on exit. If interrupted, check that the loader is disabled before starting Steam again.
 
 With the one-session launcher and no persistent setup, ordinary Steam launches leave UE4SS off. The base mod can still edit terrain but its visual fallback can leave stale cliffs and routes. Use the launcher for terrain. See [limitations](#limits).
 
 1. Pause the test colony. Click an exposed block with Clear. No mining order or worker is needed. If Mine already has an order there, cancel that order before selecting the block.
-2. Click a cliff face to select the top of that column. Drag out a rectangle to select surface blocks. Scroll down to extend the selection into the ground. Move back toward the start to shorten the preview. Hold **Shift** while starting a drag to add to the selection. Check the count and X markers before confirming with **Enter** or the **Delete** button. Clear removes each stack from the top down. There is no resource yield or undo.
+2. Click a cliff face to select the top of that column. Drag out a rectangle to select surface blocks. Scroll down to extend the selection into the ground. Move back toward the start to shorten the preview. Hold **Shift** while starting a drag to add to the selection. Check the count and gold outlines before confirming with **Enter** or the **Delete** button. Clear removes each stack from the top down. There is no resource yield or undo.
 3. Check the new surface from above and from the side, even while paused. Look for floating snow, black gaps and misplaced cliff faces. Clear never automatically saves or reloads. If the terrain, collision or paths look wrong, save to a separate slot and reload that copy. Discard it if the issue persists.
 
-Clear checks for a matching surface height, open sky and dry ground with solid support below. It rejects active mining orders, nearby ladders, occupied tiles and changed selections. It writes only the selected cells and their column heights and requests a navigation update.
+Clear checks for a matching surface height, open sky and dry ground with solid support below. It rejects active mining orders, nearby ladders, occupied tiles and changed selections. It updates column heights, requests a navigation update and creates a mining-age record for each new cut. Newly exposed ground can look bare. Older cuts are unchanged.
 
 One confirmation accepts up to 1,024 terrain blocks. A larger selection stays open so you can Shift-click to remove targets before confirming.
 
@@ -91,4 +101,4 @@ The Windows companion can read the cells on the game thread, submit the redraw a
 
 The tests exercise compiled Blueprints with in-memory editor objects. They check the map click area, marker canvas, toolbar icon, shortcut handling, controller cursor events, confirmation, selection changes, batch cancellation, disabled state, single-block terrain removal, preserved column metadata, ladder and worker exclusions, cell data and render layers. The modkit has no live colony simulation.
 
-In a test colony, check the button beside the trash can, rebind F7, and reopen the build menu. Shift-click several targets, move the camera and check that the X markers follow their targets. Cancel once, then confirm a new selection and reload the test colony to check persistence. Confirm a single block away from ladders. Reload the test copy, check the surface and the surrounding tiles, and verify that a Whisker can walk on the new surface.
+In a test colony, check the button beside the trash can, rebind F7, and reopen the build menu. Shift-click several targets, move the camera and check that the outlines follow their targets. Cancel once, then confirm a new selection and reload the test colony to check persistence. Confirm a single block away from ladders. Reload the test copy, check the surface and the surrounding tiles, and verify that a Whisker can walk on the new surface.

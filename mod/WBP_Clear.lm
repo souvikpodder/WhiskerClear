@@ -5,7 +5,7 @@ setting bCanCallInitializedWithoutPlayerContext = true
 var CaptureDepth: bool = false
 dispatcher DepthChanged(delta: int)
 
-// Consume the wheel before the camera sees it, only for a terrain preview.
+// Consume the wheel before the camera sees it, only while adjusting a preview.
 on OnMouseWheel(myGeometry: Geometry, mouseEvent: PointerEvent) -> EventReply {
     if CaptureDepth {
         let wheel = KismetInputLibrary.PointerEvent_GetWheelDelta(mouseEvent)
@@ -35,10 +35,28 @@ widget Root: Overlay {
                     widget ExitText: TextBlock(Visibility: ESlateVisibility.HitTestInvisible, Text: "Close", Font: SlateFontInfo(FontObject: /Game/Assets/Fonts/Germania_One/GermaniaOne-Regular_Font.GermaniaOne-Regular_Font, Size: 16.0), ColorAndOpacity: SlateColor(SpecifiedColor: "#f9eac9")) slot(Padding: Margin(Left: 12, Right: 12, Top: 4, Bottom: 4))
                 }
             }
-            widget Instruction: TextBlock(Visibility: ESlateVisibility.HitTestInvisible, Text: "Click a wild plant, loose rocks or mine timbers. Shift-click to select more.", Font: SlateFontInfo(FontObject: /Game/Assets/Fonts/Germania_One/GermaniaOne-Regular_Font.GermaniaOne-Regular_Font, Size: 16.0), ColorAndOpacity: SlateColor(SpecifiedColor: "#f9eac9")) slot(Padding: Margin(Top: 5))
+            widget Modes: HorizontalBox slot(Padding: Margin(Top: 6)) {
+                widget TerrainTab: Button(IsFocusable: false, WidgetStyle: ButtonStyle(Normal: SlateBrush(DrawAs: ESlateBrushDrawType.RoundedBox, TintColor: SlateColor(SpecifiedColor: "#74532bff"), OutlineSettings: SlateBrushOutlineSettings(CornerRadii: Vector4(X: 5, Y: 5, Z: 5, W: 5), RoundingType: ESlateBrushRoundingType.FixedRadius, Color: SlateColor(SpecifiedColor: "#987342ff"), Width: 1.0)), Hovered: SlateBrush(DrawAs: ESlateBrushDrawType.RoundedBox, TintColor: SlateColor(SpecifiedColor: "#906932ff"), OutlineSettings: SlateBrushOutlineSettings(CornerRadii: Vector4(X: 5, Y: 5, Z: 5, W: 5), RoundingType: ESlateBrushRoundingType.FixedRadius, Color: SlateColor(SpecifiedColor: "#f4ce84ff"), Width: 1.0)), Pressed: SlateBrush(DrawAs: ESlateBrushDrawType.RoundedBox, TintColor: SlateColor(SpecifiedColor: "#271e16ff"), OutlineSettings: SlateBrushOutlineSettings(CornerRadii: Vector4(X: 5, Y: 5, Z: 5, W: 5), RoundingType: ESlateBrushRoundingType.FixedRadius, Color: SlateColor(SpecifiedColor: "#f4ce84ff"), Width: 1.0)))) slot(Size: SlateChildSize(SizeRule: ESlateSizeRule.Fill, Value: 1.0), Padding: Margin(Right: 4)) {
+                    widget TerrainLabel: TextBlock(Visibility: ESlateVisibility.HitTestInvisible, Text: "Terrain", Font: SlateFontInfo(FontObject: /Game/Assets/Fonts/Germania_One/GermaniaOne-Regular_Font.GermaniaOne-Regular_Font, Size: 16.0), ColorAndOpacity: SlateColor(SpecifiedColor: "#f9eac9")) slot(Padding: Margin(Left: 12, Right: 12, Top: 4, Bottom: 4))
+                }
+                widget WildTab: Button(IsFocusable: false, WidgetStyle: ButtonStyle(Normal: SlateBrush(DrawAs: ESlateBrushDrawType.RoundedBox, TintColor: SlateColor(SpecifiedColor: "#74532bff"), OutlineSettings: SlateBrushOutlineSettings(CornerRadii: Vector4(X: 5, Y: 5, Z: 5, W: 5), RoundingType: ESlateBrushRoundingType.FixedRadius, Color: SlateColor(SpecifiedColor: "#987342ff"), Width: 1.0)), Hovered: SlateBrush(DrawAs: ESlateBrushDrawType.RoundedBox, TintColor: SlateColor(SpecifiedColor: "#906932ff"), OutlineSettings: SlateBrushOutlineSettings(CornerRadii: Vector4(X: 5, Y: 5, Z: 5, W: 5), RoundingType: ESlateBrushRoundingType.FixedRadius, Color: SlateColor(SpecifiedColor: "#f4ce84ff"), Width: 1.0)), Pressed: SlateBrush(DrawAs: ESlateBrushDrawType.RoundedBox, TintColor: SlateColor(SpecifiedColor: "#271e16ff"), OutlineSettings: SlateBrushOutlineSettings(CornerRadii: Vector4(X: 5, Y: 5, Z: 5, W: 5), RoundingType: ESlateBrushRoundingType.FixedRadius, Color: SlateColor(SpecifiedColor: "#f4ce84ff"), Width: 1.0)))) slot(Size: SlateChildSize(SizeRule: ESlateSizeRule.Fill, Value: 1.0), Padding: Margin(Right: 4)) {
+                    widget WildLabel: TextBlock(Visibility: ESlateVisibility.HitTestInvisible, Text: "Wild Resources", Font: SlateFontInfo(FontObject: /Game/Assets/Fonts/Germania_One/GermaniaOne-Regular_Font.GermaniaOne-Regular_Font, Size: 16.0), ColorAndOpacity: SlateColor(SpecifiedColor: "#f9eac9")) slot(Padding: Margin(Left: 12, Right: 12, Top: 4, Bottom: 4))
+                }
+            }
+            widget Instruction: TextBlock(Visibility: ESlateVisibility.HitTestInvisible, Text: "Drag to select. Shift adds to the selection.", Font: SlateFontInfo(FontObject: /Game/Assets/Fonts/Germania_One/GermaniaOne-Regular_Font.GermaniaOne-Regular_Font, Size: 16.0), ColorAndOpacity: SlateColor(SpecifiedColor: "#f9eac9")) slot(Padding: Margin(Top: 5))
             widget Status: TextBlock(Visibility: ESlateVisibility.HitTestInvisible, Text: "", Font: SlateFontInfo(FontObject: /Game/Assets/Fonts/Germania_One/GermaniaOne-Regular_Font.GermaniaOne-Regular_Font, Size: 15.0), ColorAndOpacity: SlateColor(SpecifiedColor: "#f2c678"))
         }
     }
+}
+
+var TabActive: LinearColor = "#ffffffff"
+var TabIdle: LinearColor = "#787878ff"
+
+fn ShowMode(wild: bool) {
+    TerrainTab.SetBackgroundColor(if wild { TabIdle } else { TabActive })
+    WildTab.SetBackgroundColor(if wild { TabActive } else { TabIdle })
+    TerrainLabel.SetText(text(if wild { "Terrain" } else { "[ Terrain ]" }))
+    WildLabel.SetText(text(if wild { "[ Wild Resources ]" } else { "Wild Resources" }))
 }
 
 fn Prompt(titleText: string, detail: string, message: string, pending: bool) {

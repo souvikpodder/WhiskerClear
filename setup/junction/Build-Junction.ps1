@@ -16,7 +16,7 @@ if(Test-Path -LiteralPath $Destination){throw "Choose a fresh -Destination. Alre
 $Plugin=(Resolve-Path -LiteralPath $Plugin).Path
 $SetupPackage=(Resolve-Path -LiteralPath $SetupPackage).Path
 $meta=Get-Content -Raw -LiteralPath "$Plugin\WhiskerClear.uplugin" | ConvertFrom-Json
-if($meta.Version -ne '1.9.0' -or $meta.Name -ne 'Whisker Clear'){throw 'Review companion compatibility before packaging this plugin.'}
+if($meta.Version -notin @('1.9.0','1.10.3') -or $meta.Name -ne 'Whisker Clear'){throw 'Review companion compatibility before packaging this plugin.'}
 if((Get-Item -LiteralPath "$Plugin\WhiskerClear.pak").Length -lt 1){throw 'Empty Blueprint package.'}
 $instructions=[IO.File]::ReadAllText("$Plugin\README.txt")
 $old='Deep cuts require Play-With-Clear.cmd.'

@@ -19,12 +19,17 @@ var ToolbarRow: UserWidget
 var BulldozeItem: UserWidget
 var NextToolbarCheck: float = 0.0
 var Active: bool = false
+var WildMode: bool = false
+var WildRange: int = 0
+var ReservedPlants: set<int>
+var HeldPlants: set<int>
 var StrokeHeld: bool = false
 var StrokeSettle: int = 0
 var StrokeRelease: Vector2D
 var StrokeMoved: bool = false
 var CanAdjustDepth: bool = false
 var StrokeBlocked: int = -1
+var SkippedColumns: array<int>
 var StrokeOrigin: Vector2D
 var StrokeStart: int
 var StrokeKeep: int
@@ -50,6 +55,7 @@ var ClearCutAck: int = 0
 var ClearNativeReady: bool = false
 // A fresh empty cell also clears the non-Blueprint ore/heat fields.
 var EmptyCell: TerrainCell
+var EmptyDecay: TerrainDecayCell
 var Tiles: TiledBlockTerrainTiles
 var Patches: map<int, BP_ClearPatch>
 var PatchCells: array<int>
@@ -92,6 +98,8 @@ private fn BindControls() {
     HudButton.BindHover()
     HudButton.Toggle.OnClicked.bind(TogglePanel)
     Panel.Close.OnClicked.bind(ClosePanel)
+    Panel.TerrainTab.OnClicked.bind(ChooseTerrain)
+    Panel.WildTab.OnClicked.bind(ChooseWild)
     Panel.Surface.OnClicked.bind(Pick)
     Panel.Surface.OnPressed.bind(BeginStroke)
     Panel.Surface.OnReleased.bind(EndStroke)
@@ -284,7 +292,7 @@ on ReceiveTick(dt: float) {
             if StrokeSettle > 0 {
                 StrokeSettle -= 1
                 if TraceAtRelease() {
-                    TrackStroke()
+                    PreviewEndpoint(StrokeColumn())
                     StrokeSettle = 0
                 }
                 if StrokeSettle == 0 {
@@ -370,10 +378,32 @@ private fn TogglePanel() {
         return
     }
     Active = true
+    Panel.ShowMode(WildMode)
     if Panel.IsInViewport() {
         EnableInput(Player)
     }
     Panel.SetVisibility(ESlateVisibility.SelfHitTestInvisible)
+    RefreshPrompt("")
+}
+
+private fn ChooseTerrain() {
+    SetMode(false)
+}
+
+private fn ChooseWild() {
+    SetMode(true)
+}
+
+private fn SetMode(wild: bool) {
+    if !Active || !Enabled || wild == WildMode {
+        return
+    }
+    StrokeHeld = false
+    StrokeMoved = false
+    StrokeSettle = 0
+    CancelPending()
+    WildMode = wild
+    Panel.ShowMode(wild)
     RefreshPrompt("")
 }
 
@@ -389,8 +419,13 @@ private fn ClosePanel() {
 }
 
 private fn CancelPending() {
+    Panel.CaptureDepth = false
+    ReservedPlants.Clear()
+    HeldPlants.Clear()
     CanAdjustDepth = false
     StrokeBlocked = -1
+    SkippedColumns.Clear()
+    WiresDirty = true
     Targets.Clear()
     Kinds.Clear()
     Points.Clear()
@@ -406,6 +441,10 @@ private fn CancelPending() {
 private fn RefreshPrompt(message: string) {
     let count = Targets.Length()
     if count == 0 {
+        if WildMode {
+            Panel.Prompt("Whisker Clear", "Drag across wild trees, bushes and flax. Scroll up to narrow height. Shift adds.", message, false)
+            return
+        }
         Panel.Prompt("Whisker Clear", "Drag over terrain. Scroll down to dig deeper, up for less. Shift adds.", message, false)
         return
     }
@@ -429,8 +468,10 @@ private fn RefreshPrompt(message: string) {
         }
     }
     let summary = "Trees " + string(trees) + "   Plants " + string(plants) + "   Rocks " + string(rocks) + "   Timbers " + string(timbers)
-    if blocks > 0 {
-        summary = summary + "   Blocks " + string(blocks)
+    if WildMode {
+        summary = "Trees " + string(trees) + "   Bushes and flax " + string(plants) + "   Rocks " + string(rocks)
+    } else if blocks > 0 {
+        summary = "Blocks " + string(blocks) + "   Timbers " + string(timbers)
     }
     if count == 1 {
         title = "Delete " + Description(Kinds[0]) + "?"
@@ -461,8 +502,25 @@ private fn RefreshPrompt(message: string) {
     } else if message == "" {
         Panel.Prompt(title, summary, "No resource drops or undo.", true)
     } else {
-        Panel.Prompt(title, summary, message, true)
+        Panel.Prompt(title, summary, message + " No drops or undo.", true)
     }
+}
+
+// Both ends use the same grid. Foliage hits report the root cell one
+// layer above the supporting block, even when the canopy hides the ground.
+private fn StrokeColumn() -> int {
+    let cursor = Player.m_state.m_cursorCastInfo
+    if KismetSystemLibrary.IsValid(cursor.hitAgent) || KismetSystemLibrary.IsValid(cast(cursor.actorHitByCastToCollision, GridActor)) {
+        return -1
+    }
+    let hit = int(cursor.terrainResponse)
+    if WildMode && (hit == 1 || hit == 3) {
+        return ColumnTop(Index(cursor.gridPos_vegetation))
+    }
+    if hit != 2 {
+        return -1
+    }
+    return ColumnTop(Index(cursor.gridPos_terrain))
 }
 
 // Slate captures the transparent button during a drag, even while paused.
@@ -470,6 +528,8 @@ private fn RefreshPrompt(message: string) {
 private fn BeginStroke() {
     CanAdjustDepth = false
     StrokeBlocked = -1
+    SkippedColumns.Clear()
+    WiresDirty = true
     StrokeHeld = false
     StrokeSettle = 0
     StrokeMoved = false
@@ -480,23 +540,12 @@ private fn BeginStroke() {
         return
     }
     let cursor = Player.m_state.m_cursorCastInfo
-    if int(cursor.terrainResponse) != 2 || KismetSystemLibrary.IsValid(cursor.hitAgent) || KismetSystemLibrary.IsValid(cast(cursor.actorHitByCastToCollision, GridActor)) {
-        return
-    }
-    let idx = Index(cursor.gridPos_terrain)
-    StrokeStart = ColumnTop(idx)
+    StrokeStart = StrokeColumn()
     if StrokeStart < 0 {
         return
     }
-    if GroundKind(idx) > 0 {
-        return
-    }
-    if !Exposed(StrokeStart) {
-        return
-    }
-    if HasMiningOrder(StrokeStart) {
-        return
-    }
+    // A protected starting tile can anchor a drag. Each column still
+    // has to pass the independent preview and confirmation checks.
     StrokeOrigin = WidgetLayoutLibrary.GetMousePositionOnViewport()
     // Fast presses and releases can arrive in one Slate frame. The cursor
     // cast still identifies the press even if the OS cursor already moved.
@@ -509,7 +558,8 @@ private fn BeginStroke() {
         StrokeKeep = Targets.Length()
     }
     StrokeEnd = -1
-    StrokeDepth = 1
+    WildRange = 1
+    StrokeDepth = if WildMode { 127 } else { 1 }
     StrokeHeld = true
 }
 
@@ -551,13 +601,82 @@ private fn TrackStroke() {
         }
         StrokeMoved = true
     }
-    // The game's terrain trace supplies both grid axes, including the
-    // effect of camera rotation. Vertical mouse motion never sets depth.
-    let cursor = Player.m_state.m_cursorCastInfo
-    let finish = -1
-    if int(cursor.terrainResponse) == 2 && !KismetSystemLibrary.IsValid(cursor.hitAgent) && !KismetSystemLibrary.IsValid(cast(cursor.actorHitByCastToCollision, GridActor)) {
-        finish = Index(cursor.gridPos_terrain)
+    // Slate owns the pointer while Surface has capture. The controller's
+    // cursor can still refer to the press. Use the live viewport position.
+    let dpi = WidgetLayoutLibrary.GetViewportScale()
+    let pixel = Vector2D(X: mouse.X * dpi, Y: mouse.Y * dpi)
+    let ray = GameplayStatics.DeprojectScreenToWorld(Player, pixel)
+    if ray.ReturnValue {
+        PreviewEndpoint(RayColumn(ray.WorldPosition, ray.WorldDirection))
+    } else {
+        PreviewEndpoint(StrokeColumn())
     }
+}
+
+// Traverse the height field from the camera toward the pointer. Visit only
+// crossed XY tiles. A tall neighbor can intercept the ray at its cliff face.
+private fn RayColumn(eye: Vector, direction: Vector) -> int {
+    if !KismetSystemLibrary.IsValid(Sys.m_tiledTerrain) || direction.Z >= -0.0001 {
+        return -1
+    }
+    let size = Sys.m_terrain.Extent
+    let step = Sys.m_tiledTerrain.config.Scale * 100.0
+    if step <= 0.0 || size.X <= 0 || size.Y <= 0 || size.Z <= 0 || Sys.m_terrain.Cells2D.Length() != size.X * size.Y {
+        return -1
+    }
+    // Grid coordinates run from the lower corner of cell zero. Parameter t
+    // is the vertical distance down the ray, measured in tiles.
+    let offset = Sys.m_tiledTerrain.config.Offset
+    let origin = Sys.m_terrain.Origin
+    let z = (eye.Z - offset.Z) / step + 0.5 - float(origin.Z)
+    let vx = direction.X / -direction.Z
+    let vy = direction.Y / -direction.Z
+    let t = KismetMathLibrary.FMax(0.0, z - float(size.Z))
+    let x = (eye.X - offset.X) / step + 0.5 - float(origin.X) + t * vx
+    let y = (eye.Y - offset.Y) / step + 0.5 - float(origin.Y) + t * vy
+    let ix = KismetMathLibrary.FFloor(x)
+    let iy = KismetMathLibrary.FFloor(y)
+    let sx = if vx < 0.0 { -1 } else { 1 }
+    let sy = if vy < 0.0 { -1 } else { 1 }
+    let nextX = z + 1.0
+    let nextY = z + 1.0
+    let strideX = 0.0
+    let strideY = 0.0
+    if KismetMathLibrary.Abs(vx) > 0.000001 {
+        let edgeX = if sx > 0 { ix + 1 } else { ix }
+        nextX = t + (float(edgeX) - x) / vx
+        strideX = KismetMathLibrary.Abs(1.0 / vx)
+    }
+    if KismetMathLibrary.Abs(vy) > 0.000001 {
+        let edgeY = if sy > 0 { iy + 1 } else { iy }
+        nextY = t + (float(edgeY) - y) / vy
+        strideY = KismetMathLibrary.Abs(1.0 / vy)
+    }
+    let visited = 0
+    while t <= z && visited < 384 {
+        let leave = KismetMathLibrary.FMin(nextX, nextY)
+        if ix >= 0 && iy >= 0 && ix < size.X && iy < size.Y && leave > t {
+            let col = iy * size.X + ix
+            let surface = int(Sys.m_terrain.Cells2D[col].SurfaceHeight)
+            if surface >= 0 && surface < size.Z && z - leave <= float(surface + 1) {
+                return ColumnTop(col)
+            }
+        }
+        t = leave
+        if nextX <= leave {
+            ix += sx
+            nextX += strideX
+        }
+        if nextY <= leave {
+            iy += sy
+            nextY += strideY
+        }
+        visited += 1
+    }
+    return -1
+}
+
+private fn PreviewEndpoint(finish: int) {
     if finish < 0 {
         if StrokeEnd != -2 {
             StrokeEnd = -2
@@ -585,7 +704,11 @@ private fn AdjustStrokeDepth(delta: int) {
         }
         StrokeEnd = StrokeStart
     }
-    let depth = KismetMathLibrary.Clamp(StrokeDepth + delta, 1, 127)
+    let previous = StrokeDepth
+    if WildMode {
+        previous = KismetMathLibrary.Min(previous, WildRange)
+    }
+    let depth = KismetMathLibrary.Clamp(previous + delta, 1, 127)
     if depth == StrokeDepth || StrokeEnd < 0 {
         return
     }
@@ -601,6 +724,8 @@ private fn RejectStroke(keep: int, blocked: int, message: string) {
     while Targets.Length() > keep {
         RemoveTargetAt(Targets.Length() - 1)
     }
+    SkippedColumns.Clear()
+    WiresDirty = true
     StrokeBlocked = blocked
     RefreshPrompt(message)
 }
@@ -610,10 +735,12 @@ private fn PreviewStroke(start: int, finish: int, depth: int, keep: int) {
         return
     }
     StrokeBlocked = -1
+    SkippedColumns.Clear()
+    WiresDirty = true
     while Targets.Length() > keep {
         RemoveTargetAt(Targets.Length() - 1)
     }
-    if depth > 1 && !ClearNativeReady {
+    if !WildMode && depth > 1 && !ClearNativeReady {
         RefreshPrompt("Deep cuts require Play-With-Clear.cmd. Scroll back to one layer.")
         return
     }
@@ -628,6 +755,10 @@ private fn PreviewStroke(start: int, finish: int, depth: int, keep: int) {
     let b = DataPos(finish)
     let width = KismetMathLibrary.Abs_Int(b.X - a.X) + 1
     let length = KismetMathLibrary.Abs_Int(b.Y - a.Y) + 1
+    if WildMode {
+        PreviewWild(a, b, width, length, depth, keep)
+        return
+    }
     let dimensions = string(width) + " x " + string(length) + " x " + string(depth)
     if depth > 127 || width * length > 1024 / depth {
         RefreshPrompt(dimensions + " exceeds 1024 blocks. Reduce the area or depth.")
@@ -649,17 +780,17 @@ private fn PreviewStroke(start: int, finish: int, depth: int, keep: int) {
         let y = a.Y + (i / width) * yStep
         let column = y * size.X + x
         let idx = ColumnTop(column)
+        let prior = Targets.Length()
+        let blocked = -1
         if idx < 0 {
             let surface = int(Sys.m_terrain.Cells2D[column].SurfaceHeight)
-            let blocked = column + layer * KismetMathLibrary.Clamp(surface, 0, size.Z - 1)
-            RejectStroke(keep, blocked, dimensions + " blocked. Choose dry land.")
-            return
+            blocked = column + layer * KismetMathLibrary.Clamp(surface, 0, size.Z - 1)
         }
         let j = 0
-        while j < depth {
+        while j < depth && blocked < 0 {
             if idx < layer {
-                RejectStroke(keep, idx, dimensions + " reaches the map floor. Reduce depth.")
-                return
+                blocked = idx
+                break
             }
             if !BlockStamps.Contains(idx) {
                 if BlockStamps.Length() >= 1024 {
@@ -668,20 +799,104 @@ private fn PreviewStroke(start: int, finish: int, depth: int, keep: int) {
                 }
                 let occupied = GroundKind(idx)
                 if occupied > 0 || Targets.Find(idx) >= 0 {
-                    RejectStroke(keep, idx, dimensions + " blocked by an occupied cell.")
-                    return
+                    blocked = idx
+                    break
                 }
-                if !RecordTarget(idx, 32, StrokeCenter(idx), true) {
-                    RejectStroke(keep, idx, dimensions + " blocked. Check ladders, water or mine orders.")
-                    return
+                if HasMiningOrder(idx) {
+                    blocked = idx
+                    break
                 }
+                if !Exposed(idx) {
+                    blocked = idx
+                    break
+                }
+                BlockStamps.Add(idx, BlockStamp(idx))
+                Targets.Add(idx)
+                Kinds.Add(32)
+                Points.Add(StrokeCenter(idx))
             }
             idx -= layer
             j += 1
         }
+        if blocked >= 0 {
+            // Never keep half a depth request or remove earlier Shift picks.
+            while Targets.Length() > prior {
+                RemoveTargetAt(Targets.Length() - 1)
+            }
+            SkippedColumns.Add(blocked)
+            if StrokeBlocked < 0 {
+                StrokeBlocked = blocked
+            }
+        }
         i += 1
     }
+    if SkippedColumns.Length() > 0 {
+        RefreshPrompt("Gold: " + string(Targets.Length()) + " blocks. Skipped " + string(SkippedColumns.Length()) + " blocked columns in red.")
+        return
+    }
     RefreshPrompt(dimensions + "   Added " + string(Targets.Length() - keep) + " blocks. Scroll for depth.")
+}
+
+// Snapshot reservations once per changed footprint and again on confirmation.
+private fn ReadPlantJobs() {
+    ReservedPlants.Clear()
+    for component in Sys.m_worldMeta.harvestableComponents {
+        if KismetSystemLibrary.IsValid(component) {
+            let owner = cast(component.GetOwner(), GridActor)
+            if KismetSystemLibrary.IsValid(owner) {
+                ReservedPlants.Add(Index(owner.liveFootprint.rootPosition))
+            }
+        }
+    }
+}
+
+private fn PreviewWild(a: IntVector, b: IntVector, width: int, length: int, depth: int, keep: int) {
+    if width * length > 1024 {
+        RefreshPrompt("Choose a smaller area of up to 1024 tiles.")
+        return
+    }
+    let size = Sys.m_terrain.Extent
+    let layer = size.X * size.Y
+    let left = KismetMathLibrary.Min(a.X, b.X)
+    let bottom = KismetMathLibrary.Min(a.Y, b.Y)
+    HeldPlants.Clear()
+    for target in Targets {
+        HeldPlants.Add(target)
+    }
+    ReadPlantJobs()
+    WildRange = 1
+    let i = 0
+    while i < width * length {
+        let col = (bottom + i / width) * size.X + left + i % width
+        let top = ColumnTop(col)
+        if top >= 0 {
+            let idx = top + layer
+            let kind = GroundKind(idx)
+            if (kind == 1 || kind == 2 || kind == 4) && !ReservedPlants.Contains(idx) && !HeldPlants.Contains(idx) {
+                let distance = KismetMathLibrary.Abs_Int(top / layer - a.Z)
+                WildRange = KismetMathLibrary.Max(WildRange, distance + 1)
+                if distance < depth {
+                    if Targets.Length() >= 1024 {
+                        RejectStroke(keep, -1, "Select up to 1024 wild resources.")
+                        return
+                    }
+                    Targets.Add(idx)
+                    Kinds.Add(kind)
+                    Points.Add(StrokeCenter(idx))
+                    WiresDirty = true
+                }
+            }
+        }
+        i += 1
+    }
+    let rangeText = "All heights"
+    if depth < WildRange {
+        rangeText = "Within " + string(depth - 1) + " levels of start"
+        if depth == 1 {
+            rangeText = "Starting level only"
+        }
+    }
+    RefreshPrompt(string(width) + " x " + string(length) + "   " + rangeText + "   Scroll to adjust.")
 }
 
 private fn Pick() {
@@ -717,6 +932,10 @@ private fn Pick() {
 
 private fn PickCell(hit: int, vegetation: IntVector, floor: IntVector, point: Vector, multi: bool) {
     if hit == 1 || hit == 3 {
+        if !WildMode {
+            RefreshPrompt("Choose Wild Resources to select plants.")
+            return
+        }
         let plant = Index(vegetation)
         let crop = GroundKind(plant)
         if crop == 1 || crop == 2 || crop == 4 {
@@ -727,14 +946,31 @@ private fn PickCell(hit: int, vegetation: IntVector, floor: IntVector, point: Ve
         return
     }
     if hit != 2 {
-        RefreshPrompt("Aim at a wild plant, loose rocks or the floor beside mine timbers.")
+        RefreshPrompt(if WildMode { "Aim at wild plants or the ground beneath them." } else { "Aim at exposed terrain." })
         return
     }
     let idx = Index(floor)
     if idx >= 0 {
         let kind = GroundKind(idx)
+        if WildMode {
+            if kind > 0 {
+                SelectTarget(idx, kind, point, multi)
+            } else {
+                let root = ColumnTop(idx)
+                if root >= 0 {
+                    let resource = root + Sys.m_terrain.Extent.X * Sys.m_terrain.Extent.Y
+                    let resourceKind = GroundKind(resource)
+                    if resourceKind > 0 {
+                        SelectTarget(resource, resourceKind, point, multi)
+                        return
+                    }
+                }
+                RefreshPrompt("No wild resource here. Terrain is protected.")
+            }
+            return
+        }
         if kind > 0 {
-            SelectTarget(idx, kind, point, multi)
+            RefreshPrompt("Choose Wild Resources for plants or rocks.")
             return
         }
         let above = Index(IntVector(X: floor.X, Y: floor.Y, Z: floor.Z + 1))
@@ -798,7 +1034,13 @@ private fn StillValid(idx: int, kind: int) -> bool {
 private fn SelectTarget(idx: int, kind: int, point: Vector, multi: bool) {
     CanAdjustDepth = false
     StrokeBlocked = -1
-    if RecordTarget(idx, kind, point, multi) {
+    SkippedColumns.Clear()
+    WiresDirty = true
+    let location = point
+    if WildMode && kind != 8 && KismetSystemLibrary.IsValid(Sys.m_tiledTerrain) {
+        location = StrokeCenter(idx)
+    }
+    if RecordTarget(idx, kind, location, multi) {
         // A terrain click also forms a one-column footprint. Leave object
         // clicks and Shift deselection independent of excavation depth.
         if kind == 32 {
@@ -814,7 +1056,7 @@ private fn SelectTarget(idx: int, kind: int, point: Vector, multi: bool) {
 
 private fn RemoveTargetAt(old: int) {
     WiresDirty = true
-    if Kinds[old] != 32 {
+    if Kinds[old] != 32 && (!WildMode || Panel.Marks.GetChildrenCount() > 0) {
         let ordinal = 0
         let j = 0
         while j < old {
@@ -850,6 +1092,10 @@ private fn RecordTarget(idx: int, kind: int, point: Vector, multi: bool) -> bool
         }
         RemoveTargetAt(old)
         RefreshPrompt("")
+        return false
+    }
+    if WildMode && multi && Targets.Length() >= 1024 {
+        RefreshPrompt("Select up to 1024 wild resources.")
         return false
     }
     if kind == 32 {
@@ -912,7 +1158,7 @@ private fn ObjectMark(point: Vector, ordinal: int) {
 
 // Project the three camera-facing sides, suppressing internal faces of
 // contiguous selections. No world actors, collision or per-edge widgets.
-private fn OutlineCell(idx: int, center: Vector, half: float, blocked: bool) {
+private fn OutlineCell(idx: int, center: Vector, half: float, blocked: bool, extraHeight: float) {
     let size = Sys.m_terrain.Extent
     let dx = half
     let dy = half
@@ -932,9 +1178,9 @@ private fn OutlineCell(idx: int, center: Vector, half: float, blocked: bool) {
     if !top && !sideX && !sideY {
         return
     }
-    let a = WidgetLayoutLibrary.ProjectWorldLocationToWidgetPosition(Player, Vector(X: center.X + dx, Y: center.Y + dy, Z: center.Z + half), false)
-    let b = WidgetLayoutLibrary.ProjectWorldLocationToWidgetPosition(Player, Vector(X: center.X + dx, Y: center.Y - dy, Z: center.Z + half), false)
-    let c = WidgetLayoutLibrary.ProjectWorldLocationToWidgetPosition(Player, Vector(X: center.X - dx, Y: center.Y + dy, Z: center.Z + half), false)
+    let a = WidgetLayoutLibrary.ProjectWorldLocationToWidgetPosition(Player, Vector(X: center.X + dx, Y: center.Y + dy, Z: center.Z + half + extraHeight), false)
+    let b = WidgetLayoutLibrary.ProjectWorldLocationToWidgetPosition(Player, Vector(X: center.X + dx, Y: center.Y - dy, Z: center.Z + half + extraHeight), false)
+    let c = WidgetLayoutLibrary.ProjectWorldLocationToWidgetPosition(Player, Vector(X: center.X - dx, Y: center.Y + dy, Z: center.Z + half + extraHeight), false)
     if !a.ReturnValue || !b.ReturnValue || !c.ReturnValue {
         return
     }
@@ -945,7 +1191,7 @@ private fn OutlineCell(idx: int, center: Vector, half: float, blocked: bool) {
         Panel.AddWire(a.ScreenPosition, c.ScreenPosition, blocked)
     }
     if top {
-        let d = WidgetLayoutLibrary.ProjectWorldLocationToWidgetPosition(Player, Vector(X: center.X - dx, Y: center.Y - dy, Z: center.Z + half), false)
+        let d = WidgetLayoutLibrary.ProjectWorldLocationToWidgetPosition(Player, Vector(X: center.X - dx, Y: center.Y - dy, Z: center.Z + half + extraHeight), false)
         if d.ReturnValue {
             Panel.AddWire(b.ScreenPosition, d.ScreenPosition, blocked)
             Panel.AddWire(c.ScreenPosition, d.ScreenPosition, blocked)
@@ -999,16 +1245,24 @@ private fn UpdateMarkers() {
     let i = 0
     let ordinal = 0
     while i < Points.Length() {
-        if Kinds[i] == 32 {
-            OutlineCell(Targets[i], Points[i], half, false)
+        if Kinds[i] == 32 || WildMode {
+            let center = Points[i]
+            if WildMode {
+                center = StrokeCenter(Targets[i])
+            }
+            let extra = if Kinds[i] == 1 { half * 4.0 } else { 0.0 }
+            OutlineCell(Targets[i], center, half, false, extra)
         } else {
             ObjectMark(Points[i], ordinal)
             ordinal += 1
         }
         i += 1
     }
-    if StrokeBlocked >= 0 {
-        OutlineCell(StrokeBlocked, StrokeCenter(StrokeBlocked), half, true)
+    for skipped in SkippedColumns {
+        OutlineCell(skipped, StrokeCenter(skipped), half, true, 0.0)
+    }
+    if StrokeBlocked >= 0 && SkippedColumns.Length() == 0 {
+        OutlineCell(StrokeBlocked, StrokeCenter(StrokeBlocked), half, true, 0.0)
     }
     Panel.InvalidateLayoutAndVolatility()
 }
@@ -1046,11 +1300,22 @@ private fn ConfirmBatch(structures: array<GridActor>, workers: array<Prototype_A
         RefreshPrompt("Select at most 1024 terrain blocks per cut. Nothing cleared.")
         return
     }
+    if WildMode {
+        ReadPlantJobs()
+    }
     // Validate the full batch before touching any cell. Never substitute
     // the tile under the pointer when the confirmation button was clicked.
     let i = 0
     while i < Targets.Length() {
-        if !StillValid(Targets[i], Kinds[i]) {
+        let valid = false
+        if WildMode {
+            let kind = Kinds[i]
+            let current = GroundKind(Targets[i])
+            valid = (kind == 1 || kind == 2 || kind == 4 || kind == 8) && current == kind && !ReservedPlants.Contains(Targets[i])
+        } else {
+            valid = StillValid(Targets[i], Kinds[i])
+        }
+        if !valid {
             CancelPending()
             RefreshPrompt("Selection changed. Nothing cleared. Select the targets again.")
             return
@@ -1188,6 +1453,51 @@ private fn NearLadder(pos: IntVector, ladder: IntVector) -> bool {
     return KismetMathLibrary.Abs_Int(pos.X - ladder.X) <= 1 && KismetMathLibrary.Abs_Int(pos.Y - ladder.Y) <= 1 && KismetMathLibrary.Abs_Int(pos.Z - ladder.Z) <= 2
 }
 
+// Patch 35 trees occupy one root and exactly three surveyed collider
+// cells above it. Never treat an arbitrary collider as a deleted plant.
+private fn TreeStack(root: int, layer: int, rootFlags: int) -> bool {
+    if layer <= 0 || root < layer || root + 3 * layer >= Sys.m_terrain.Cells.Length() {
+        return false
+    }
+    let base = Sys.m_terrain.Cells[root]
+    if int(base.TypesAndFlags) != rootFlags || int(base.WaterHeight) != 0 {
+        return false
+    }
+    if rootFlags == 128 && int(base.Health) != 0 {
+        return false
+    }
+    let farm = base.FarmCellIndex
+    if farm >= 0 && farm < Sys.m_terrain.FarmCells.Length() {
+        if Sys.m_terrain.FarmCells[farm].CellIndex == root {
+            return false
+        }
+    }
+    let n = 1
+    while n <= 3 {
+        let cell = Sys.m_terrain.Cells[root + n * layer]
+        if int(cell.TypesAndFlags) != 134 || int(cell.Health) != 0 || int(cell.Rocks) != 0 || int(cell.WaterHeight) != 0 {
+            return false
+        }
+        n += 1
+    }
+    if root + 4 * layer < Sys.m_terrain.Cells.Length() {
+        if KismetMathLibrary.And_IntInt(int(Sys.m_terrain.Cells[root + 4 * layer].TypesAndFlags), 7) == 6 {
+            return false
+        }
+    }
+    return true
+}
+
+private fn RemoveTreeStack(root: int, layer: int, rootFlags: int) {
+    if TreeStack(root, layer, rootFlags) {
+        let n = 1
+        while n <= 3 {
+            Sys.m_terrain.Cells[root + n * layer].TypesAndFlags = KismetMathLibrary.Conv_IntToByte(128)
+            n += 1
+        }
+    }
+}
+
 private fn Exposed(idx: int) -> bool {
     if idx < 0 || idx >= Sys.m_terrain.Cells.Length() {
         return false
@@ -1243,7 +1553,16 @@ private fn Exposed(idx: int) -> bool {
         }
         let sky = Sys.m_terrain.Cells[z]
         if KismetMathLibrary.And_IntInt(int(sky.TypesAndFlags), 103) != 0 || int(sky.WaterHeight) != 0 {
-            return false
+            // Older Clear builds erased only the trunk. Inspect without
+            // writing until the entire selection passes ConfirmBatch.
+            if z != surface + 2 * layer {
+                return false
+            }
+            if !TreeStack(surface + layer, layer, 128) {
+                return false
+            }
+            z += 3 * layer
+            continue
         }
         if int(sky.Rocks) != 0 {
             if z != surface + layer {
@@ -1332,12 +1651,21 @@ private fn ClearBlock(idx: int) {
     let size = Sys.m_terrain.Extent
     let layer = size.X * size.Y
     let column = idx % layer
+    RemoveTreeStack(idx + layer, layer, 128)
     // Surveyed, terraformed and previously blocked. No resources remain.
     let air = EmptyCell
     air.TypesAndFlags = KismetMathLibrary.Conv_IntToByte(152)
     air.FarmCellIndex = -1
     air.PollutionCellIndex = -1
-    air.DecayCellIndex = -1
+    // Mining starts with bare ground and a fresh age record for every
+    // excavated cell. The simulation owns subsequent decay and regrowth.
+    let decay = EmptyDecay
+    decay.DataLocation = DataPos(idx)
+    decay.CellIndex = idx
+    decay.MineAge = KismetMathLibrary.Conv_IntToByte(255)
+    decay.MineAgeCountdown = 1.0
+    air.DecayCellIndex = Sys.m_terrain.DecayCells.Length()
+    Sys.m_terrain.DecayCells.Add(decay)
     air.Blockage = ETerrainBlockage.XooYooZoo
     Sys.m_terrain.Cells[idx] = air
     Sys.m_terrain.Cells2D[column].SurfaceHeight = KismetMathLibrary.Conv_IntToByte(idx / layer - 1)
@@ -1830,6 +2158,10 @@ private fn ApplyGround(idx: int, expected: int) -> bool {
     if expected == 8 {
         Sys.m_terrain.Cells[idx].Rocks = KismetMathLibrary.Conv_IntToByte(0)
     } else {
+        if expected == 1 {
+            let size = Sys.m_terrain.Extent
+            RemoveTreeStack(idx, size.X * size.Y, 129)
+        }
         // Only drop the plant subtype. Keep terrain history, nutrients,
         // water and the independent resources of the supporting block.
         let flags = int(Sys.m_terrain.Cells[idx].TypesAndFlags)

@@ -48,12 +48,12 @@ edges = get(get(marks_template, "Slot"), "Padding")
 assert (edges.left, edges.top, edges.right, edges.bottom) == (0, 0, 0, 0)
 check("map hit area and marker canvas fill their slots below the confirmation controls")
 
-for name in ("Close", "Surface", "ConfirmBtn"):
+for name in ("Close", "Surface", "ConfirmBtn", "TerrainTab", "WildTab"):
     button = u.find_object(None, f"{panel_class}:WidgetTree.{name}")
     assert button and not get(button, "IsFocusable"), name
     attach(panel, name, u.new_object(u.Button))
 assert not get(panel, "bIsFocusable")
-for name in ("Title", "Instruction", "Status", "ExitText"):
+for name in ("Title", "Instruction", "Status", "ExitText", "WildLabel", "TerrainLabel"):
     attach(panel, name, u.new_object(u.TextBlock))
 marks = u.new_object(u.CanvasPanel)
 attach(panel, "Marks", marks)
@@ -69,7 +69,7 @@ attach(toggle, "HoverTitle", hover)
 attach(mod, "HudButton", toggle)
 mod.call_method("BindControls")
 assert hud_control.on_clicked.is_bound()
-assert all(get(panel, n).on_clicked.is_bound() for n in ("Close", "Surface", "ConfirmBtn"))
+assert all(get(panel, n).on_clicked.is_bound() for n in ("Close", "Surface", "ConfirmBtn", "TerrainTab", "WildTab"))
 put(mod, "Enabled", True)
 hud_control.on_clicked.broadcast()
 assert get(mod, "Active")
@@ -144,6 +144,13 @@ def click_map(response, floor, plant=-1):
     surface.on_clicked.broadcast()
 
 
+wild_tab = get(panel, "WildTab")
+terrain_tab = get(panel, "TerrainTab")
+assert not get(mod, "WildMode")
+click_map("VegetationAndTerrain", 3, 1)
+assert not current() and "Wild Resources" in str(get(panel, "Status").get_text())
+wild_tab.on_clicked.broadcast()
+assert get(mod, "WildMode")
 click_map("VegetationAndTerrain", 3, 1)
 assert current() == [1] and list(get(mod, "Kinds")) == [2], str(get(panel, "Status").get_text())
 assert "berry bush?" in str(get(panel, "Title").get_text())
@@ -454,6 +461,8 @@ call("CheckAltClear", False, True, False)
 assert get(mod, "Active")
 put(mod, "CanUseShortcut", False)
 check("Alt+C toggle, hold, extra modifiers and quick tap")
+terrain_tab.on_clicked.broadcast()
+assert not get(mod, "WildMode") and not current()
 # An unmarked, exposed block at the center of a 3 x 3 x 4 grid. Exercise
 # the real game prefab and use transient actors for the occupancy checks.
 mine_template = cdo("/Game/GridActors/Mine/MineIndicator.MineIndicator_C")
@@ -465,6 +474,7 @@ cells.resize(36)
 for i in range(36):
     cell = cells[i]
     cell.import_text("(TypesAndFlags=0,Health=0,WaterHeight=0,Rocks=0)")
+    put(cell, "DecayCellIndex", -1)
     put(cell, "FarmCellIndex", -1)
     if i < 18:
         put(cell, "TypesAndFlags", 160)
@@ -502,6 +512,87 @@ for i in range(len(columns)):
         put(column, name, val)
     columns[i] = column
 assert call("SurfaceMatches", 13)
+
+# One rectangle over two elevations. Wild plants live above solid cells.
+wild_tab.on_clicked.broadcast()
+assert not get(mod, "ClearNativeReady")
+call("PickCell", 2, pos(0), call("WorldCell", 13), u.Vector(), False)
+assert not current()
+for i, flag in ((18, 129), (19, 130), (21, 132), (22, 160), (31, 129), (23, 134)):
+    change_cell(i, TypesAndFlags=flag, Health=5)
+column = columns[4]
+put(column, "SurfaceHeight", 2)
+columns[4] = column
+# During capture the controller may still report the press. Drive the
+# same ray and endpoint code as TrackStroke, before any release callback.
+put(get(view, "config"), "Scale", 0.5)
+put(get(view, "config"), "Offset", u.Vector(25, 25, 25))
+def ray(x, y, z=200, dx=0, dy=0, dz=-1):
+    return call("RayColumn", u.Vector(x, y, z), u.Vector(dx, dy, dz))
+assert ray(-75, 525) == 9
+assert ray(25, 575) == 14
+assert ray(-25, 575) == 22
+assert ray(-110, 525) == -1 and ray(-75, 525, dz=0) == -1
+assert ray(-75, 525, dx=0.5) == 10
+assert ray(25, 525, dx=-0.5) == 10
+assert ray(-75, 575, dx=0.45) == 22  # side of higher neighbor
+assert ray(-75, 475, dy=0.5) == 9
+assert ray(-75, 625, dy=-0.5) == 12
+for key, value in dict(StrokeHeld=True, StrokeMoved=True, StrokeStart=9, StrokeEnd=-1,
+                       StrokeKeep=0, StrokeDepth=127).items():
+    put(mod, key, value)
+call("PreviewEndpoint", ray(-25, 525))
+assert current() == [18, 19] and get(mod, "WiresDirty")
+call("PreviewEndpoint", ray(25, 575))
+assert current() == [18, 19, 21, 31] and get(mod, "StrokeHeld")
+call("PreviewEndpoint", ray(-75, 525))
+assert current() == [18]
+call("PreviewEndpoint", ray(25, 575))
+put(mod, "StrokeHeld", False)
+put(mod, "StrokeMoved", False)
+check("held pointer changes selection before release across slopes and negative grid origins")
+assert current() == [18, 19, 21, 31], current()
+assert not len(get(mod, "BlockStamps"))
+assert list(get(mod, "Kinds")) == [1, 2, 4, 1]
+for key, value in dict(StrokeStart=9, StrokeEnd=14, StrokeDepth=127, StrokeKeep=0, CanAdjustDepth=True).items():
+    put(mod, key, value)
+call("AdjustStrokeDepth", -1)
+assert current() == [18, 19, 21], current()
+call("AdjustStrokeDepth", 1)
+assert current() == [18, 19, 21, 31]
+call("PreviewStroke", 14, 9, 127, 0)
+assert current() == [18, 19, 21, 31]
+call("PreviewStroke", 9, 10, 127, 0)
+call("PreviewStroke", 10, 13, 127, 2)
+assert current() == [18, 19, 31], current()
+terrain_tab.on_clicked.broadcast()
+assert not current() and not get(mod, "CanAdjustDepth")
+assert confirm.get_visibility() == u.SlateVisibility.COLLAPSED
+call("ConfirmKey")
+assert call("GroundKind", 18) == 1
+wild_tab.on_clicked.broadcast()
+busy = grid_actor("harvest", -1, 10, 1)
+reserved = u.new_object(u.load_class(None, "/Script/ProjectArco.Choppable"), outer=busy)
+jobs = get(get(systems, "m_worldMeta"), "harvestableComponents")
+jobs.add(reserved)
+call("PreviewStroke", 9, 14, 127, 0)
+assert current() == [18, 21, 31], current()
+change_cell(21, TypesAndFlags=128)
+call("ConfirmKey")
+assert not current() and call("GroundKind", 18) == 1
+change_cell(21, TypesAndFlags=132)
+call("PreviewStroke", 9, 14, 127, 0)
+call("ConfirmKey")
+assert not current() and all(call("GroundKind", i) == 0 for i in (18, 21, 31))
+assert call("GroundKind", 19) == 2 and get(cells[22], "TypesAndFlags") == 160
+assert get(columns[4], "SurfaceHeight") == 2 and get(cells[23], "TypesAndFlags") == 134
+jobs.discard(reserved)
+for i in (18, 19, 21, 22, 31, 23):
+    change_cell(i, TypesAndFlags=0, Health=0)
+put(column, "SurfaceHeight", 1)
+columns[4] = column
+terrain_tab.on_clicked.broadcast()
+check("wild tab, rectangle, elevation wheel, Shift overlap, reservation and terrain isolation")
 column = columns[4]
 for z in (0, 2, 32, 63, 255):
     put(column, "SurfaceHeight", z)
@@ -540,7 +631,14 @@ assert call("Exposed", 13)
 check("only exposed dry blocks with a solid base and a clear column are eligible")
 
 put(get(view, "config"), "Scale", 0.5)
-call("PreviewStroke", 12, 14, 1, 0)
+for key, value in dict(StrokeHeld=True, StrokeMoved=True, StrokeStart=12, StrokeEnd=-1,
+                       StrokeKeep=0, StrokeDepth=1).items():
+    put(mod, key, value)
+call("PreviewEndpoint", ray(-25, 575))
+assert current() == [12, 13] and get(mod, "StrokeHeld")
+call("PreviewEndpoint", ray(25, 575))
+put(mod, "StrokeHeld", False)
+put(mod, "StrokeMoved", False)
 assert current() == [12, 13, 14], current()
 call("PreviewStroke", 12, 13, 1, 0)
 assert current() == [12, 13], current()
@@ -629,7 +727,12 @@ assert get(terrain, "bRequiresNavigationUpdate") and "reload" in str(get(panel, 
 assert changed(before, snapshot()) == [[13], [4]], changed(before, snapshot())
 assert get(mod, "ClearCutSequence") == 1 and list(get(mod, "ClearCutCells")) == [13]
 assert get(cells[13], "TypesAndFlags") == 152 and get(cells[13], "Health") == 0
-assert get(cells[13], "FarmCellIndex") == get(cells[13], "PollutionCellIndex") == get(cells[13], "DecayCellIndex") == -1
+assert get(cells[13], "FarmCellIndex") == get(cells[13], "PollutionCellIndex") == -1
+decays = get(terrain, "DecayCells")
+assert len(decays) == 1 and get(cells[13], "DecayCellIndex") == 0
+assert get(decays[0], "CellIndex") == 13 and get(decays[0], "MineAge") == 255
+location = get(decays[0], "DataLocation")
+assert (location.x, location.y, location.z) == (1, 1, 1), location
 assert get(columns[4], "SurfaceHeight") == 0
 assert get(columns[4], "WaterEnclosureIndex") == get(columns[4], "DesalinationCellIndex") == -1
 assert columns[4].export_text() == before[1][4].split(";z=")[0].replace("SurfaceHeight=1,", "SurfaceHeight=0,")
@@ -665,6 +768,7 @@ put(mod, "Enabled", True)
 hud_control.on_clicked.broadcast()
 # Raise one column of the same 3 x 3 grid. A cut must include its cap
 # before its next layer, including when another column is interleaved.
+change_cell(28, Nutrients=117)
 change_cell(19, TypesAndFlags=160, Health=42)
 column = columns[1]
 put(column, "SurfaceHeight", 2)
@@ -703,6 +807,11 @@ call("PreviewStroke", 19, 19, 2, 0)
 assert current() == [19, 10], current()
 call("ConfirmBatch", [far], [worker], 50.0)
 assert changed(before, snapshot()) == [[10, 19], [1]]
+assert [get(cells[i], "Nutrients") for i in (28, 19, 10)] == [117, 0, 0]
+assert len(decays) == 7, len(decays)
+for i in (13, 12, 14, 11, 15, 19, 10):
+    record = decays[get(cells[i], "DecayCellIndex")]
+    assert get(record, "CellIndex") == i and get(record, "MineAge") == 255
 assert get(columns[1], "SurfaceHeight") == 0 and not current()
 assert get(mod, "ClearCutSequence") == 5 and list(get(mod, "ClearCutCells")) == [19, 10]
 assert str(get(panel, "Status").get_text()) == "Cleared 2."
@@ -734,9 +843,10 @@ put(mod, "ClearNativeReady", False)
 check("surface rocks are disclosed, revalidated, and cleared alongside terrain and explicit selections")
 
 # Rebuild two complete rows two levels high with solid support on layer zero.
+decays.clear()
 for col_idx in range(6):
     for z in (1, 2):
-        change_cell(col_idx + z * 9, TypesAndFlags=160, Health=42)
+        change_cell(col_idx + z * 9, TypesAndFlags=160, Health=42, DecayCellIndex=-1)
     column = columns[col_idx]
     put(column, "SurfaceHeight", 2)
     columns[col_idx] = column
@@ -784,7 +894,8 @@ call("PreviewStroke", 21, 22, 2, 1)
 assert current() == [17] + rectangle[:4]
 change_cell(13, WaterHeight=1)
 call("PreviewStroke", 21, 23, 2, 1)
-assert current() == [17] and len(get(mod, "BlockStamps")) == 1
+assert current() == [17, 21, 12, 23, 14] and len(get(mod, "BlockStamps")) == 5, current()
+assert list(get(mod, "SkippedColumns")) == [13]
 assert get(mod, "StrokeBlocked") == 13
 call("CancelPending")
 assert get(mod, "StrokeBlocked") == -1
@@ -800,7 +911,8 @@ columns[4] = column
 call("PreviewStroke", 18, 23, 1, 0)
 assert current() == [18, 19, 20, 21, 13, 23], current()
 call("PreviewStroke", 18, 23, 2, 0)
-assert not current(), current()
+assert current() == [18, 9, 19, 10, 20, 11, 21, 12, 23, 14], current()
+assert list(get(mod, "SkippedColumns")) == [4]
 call("CancelPending")
 put(column, "SurfaceHeight", 2)
 columns[4] = column
@@ -825,6 +937,57 @@ assert str(get(panel, "Status").get_text()) == "Cleared 12."
 check("native terrain status reports completed edits without a persistent refresh message")
 put(mod, "ClearNativeReady", False)
 check("stale 3D selection cancels atomically and confirmed 3x2x2 changes only twelve blocks in six columns")
+
+# Observed Stonewrap trees have three empty terrain colliders above a root.
+# Reproduce the old root-only deletion and verify the recovery is deferred.
+decays.clear()
+put(terrain, "Extent", u.IntVector(3, 3, 7))
+cells.resize(63)
+for i in range(36, 63):
+    change_cell(i, TypesAndFlags=128, Health=0, Rocks=0, WaterHeight=0, FarmCellIndex=-1)
+for col in (3, 4, 5):
+    saved_column = columns[col]
+    put(saved_column, "SurfaceHeight", 1)
+    columns[col] = saved_column
+    change_cell(col+9, TypesAndFlags=160, Health=2, DecayCellIndex=-1)
+    change_cell(col+18, TypesAndFlags=129, Health=5, Rocks=0, FarmCellIndex=-1)
+    for level in (3, 4, 5):
+        change_cell(col+9*level, TypesAndFlags=134, Health=0, Rocks=0, WaterHeight=0)
+assert call("ApplyGround", 21, 1)
+assert [get(cells[i], "TypesAndFlags") for i in (21,30,39,48)] == [128]*4
+assert call("Exposed", 12)
+change_cell(22, TypesAndFlags=128, Health=0)
+assert call("Exposed", 13)
+for flag in (128, 133, 198):
+    change_cell(40, TypesAndFlags=flag)
+    assert not call("Exposed", 13)
+change_cell(40, TypesAndFlags=134)
+change_cell(58, TypesAndFlags=134)
+assert not call("Exposed", 13)
+change_cell(58, TypesAndFlags=128)
+change_cell(23, TypesAndFlags=130, Health=8)
+assert call("ApplyGround", 23, 2)
+# Standard bush columns have no colliders. A single unrelated collider stays protected.
+change_cell(41, TypesAndFlags=128)
+change_cell(50, TypesAndFlags=128)
+assert not call("Exposed", 14)
+before = snapshot()
+call("PreviewStroke", 14, 12, 1, 0)
+assert current() == [13, 12] and list(get(mod, "SkippedColumns")) == [14], current()
+assert snapshot() == before
+call("ConfirmBatch", [grid_actor("warehouse", -1, 11, 1)], [worker], 50.0)
+assert not current() and snapshot() == before
+put(mod, "ClearNativeReady", True)
+call("PreviewStroke", 14, 12, 1, 0)
+call("ConfirmBatch", [far], [worker], 50.0)
+assert changed(before, snapshot()) == [[12, 13, 31, 40, 49], [3, 4]], changed(before, snapshot())
+assert get(cells[32], "TypesAndFlags") == 134
+change_cell(32, TypesAndFlags=128)
+assert call("Exposed", 14)
+put(mod, "ClearNativeReady", False)
+put(terrain, "Extent", u.IntVector(3, 3, 4))
+cells.resize(36)
+check("tree collider removal, old orphan recovery only on confirmation and protected neighbor isolation")
 
 change_cell(14, TypesAndFlags=2, Health=2)
 select(14, 2)

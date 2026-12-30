@@ -1,10 +1,15 @@
-Whisker Clear 1.9.0
+Whisker Clear 1.10.3
 For Whiskerwood 0.7.216.0
 
 Click the gold cleaning icon beside the trash can or press Alt + C or F7.
-Click a wild tree, bush or exposed block.
+Choose Terrain or Wild Resources. Changing tabs cancels the selection.
+In Wild Resources, click or drag over wild trees, bushes and flax.
+Scroll up to narrow the elevation range around the starting tile.
+Scroll down to include more levels. Farms and active harvest jobs are skipped.
 Shift-click to add or remove targets. A plain click replaces the selection.
-Check the terrain outlines and object X markers before confirming.
+Shift-drag adds an area. Check the gold outlines before confirming.
+Red marks a blocked column. Only gold blocks are selected.
+Older tree remnants are removed when you confirm a matching terrain cut.
 Click Delete or press Enter to confirm. Esc, Cancel or right-click cancels.
 
 EXPERIMENTAL TERRAIN EDITS / TEST SAVES ONLY
