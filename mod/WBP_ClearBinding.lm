@@ -1,0 +1,36 @@
+blueprint WBP_ClearBinding : UserWidget at /Game/Mods/WhiskerClear/WBP_ClearBinding
+
+setting bCanCallInitializedWithoutPlayerContext = true
+
+var View: UI_SettingsView
+var OptionId: string = "settings.keybind.WhiskerClear"
+
+widget Line: HorizontalBox {
+    widget Title: TextBlock(Text: "Whisker Clear", Font: SlateFontInfo(FontObject: /Game/Assets/Fonts/Germania_One/GermaniaOne-Regular_Font.GermaniaOne-Regular_Font, Size: 18.0), ColorAndOpacity: SlateColor(SpecifiedColor: "#f4dfb5")) slot(Size: SlateChildSize(SizeRule: ESlateSizeRule.Fill, Value: 1.0), Padding: Margin(Left: 12, Right: 12), VerticalAlignment: EVerticalAlignment.VAlign_Center)
+    widget KeyBox: SizeBox(bOverride_MinDesiredWidth: true, MinDesiredWidth: 142.0) slot(Padding: Margin(Top: 4, Bottom: 4, Right: 12)) {
+        widget Rebind: Button(IsFocusable: false, WidgetStyle: ButtonStyle(Normal: SlateBrush(DrawAs: ESlateBrushDrawType.RoundedBox, TintColor: SlateColor(SpecifiedColor: "#392a1bff"), OutlineSettings: SlateBrushOutlineSettings(CornerRadii: Vector4(X: 5, Y: 5, Z: 5, W: 5), RoundingType: ESlateBrushRoundingType.FixedRadius, Color: SlateColor(SpecifiedColor: "#987342ff"), Width: 1.0)), Hovered: SlateBrush(DrawAs: ESlateBrushDrawType.RoundedBox, TintColor: SlateColor(SpecifiedColor: "#554127ff"), OutlineSettings: SlateBrushOutlineSettings(CornerRadii: Vector4(X: 5, Y: 5, Z: 5, W: 5), RoundingType: ESlateBrushRoundingType.FixedRadius, Color: SlateColor(SpecifiedColor: "#f4ce84ff"), Width: 1.0)), Pressed: SlateBrush(DrawAs: ESlateBrushDrawType.RoundedBox, TintColor: SlateColor(SpecifiedColor: "#271e16ff"), OutlineSettings: SlateBrushOutlineSettings(CornerRadii: Vector4(X: 5, Y: 5, Z: 5, W: 5), RoundingType: ESlateBrushRoundingType.FixedRadius, Color: SlateColor(SpecifiedColor: "#f4ce84ff"), Width: 1.0)))) {
+            widget Current: TextBlock(Text: "F7", Font: SlateFontInfo(FontObject: /Game/Assets/Fonts/Germania_One/GermaniaOne-Regular_Font.GermaniaOne-Regular_Font, Size: 18.0), ColorAndOpacity: SlateColor(SpecifiedColor: "#f2c678")) slot(Padding: Margin(Left: 12, Right: 12, Top: 4, Bottom: 4), HorizontalAlignment: EHorizontalAlignment.HAlign_Center)
+        }
+    }
+}
+
+fn Setup(settings: UI_SettingsView) {
+    View = settings
+    Rebind.OnClicked.bind(Ask)
+    ModAPI.GetModAPI().optMan.onKeybindUpdated.bind(Refresh)
+    Refresh()
+}
+
+private fn Binding() -> string {
+    return OptionManager.KeyToString(ModAPI.GetModAPI().optMan.GetBoundKeyForOptionId(OptionId, false))
+}
+
+private fn Refresh() {
+    Current.SetText(text(Binding()))
+}
+
+private fn Ask() {
+    if KismetSystemLibrary.IsValid(View) {
+        View.ReceiveHudAction(HudAction(action: "startKeyRebind", paramString: OptionId, paramName: name(Binding())))
+    }
+}

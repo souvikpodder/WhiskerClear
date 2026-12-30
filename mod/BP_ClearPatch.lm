@@ -1,0 +1,48 @@
+blueprint BP_ClearPatch : Actor at /Game/Mods/WhiskerClear/BP_ClearPatch
+
+// One visual per solid cell. A second cut can expose a side of a cell
+// that was already the floor of a previous cut, or vice versa.
+default PrimaryActorTick.bCanEverTick = false
+
+component Root: SceneComponent(Mobility: EComponentMobility.Movable)
+component Wall: StaticMeshComponent(Mobility: EComponentMobility.Movable, bGenerateOverlapEvents: false, bCanEverAffectNavigation: false) in Root
+// Recess the backing slightly so an unindexed native floor takes precedence.
+component Ground: StaticMeshComponent(Mobility: EComponentMobility.Movable, bGenerateOverlapEvents: false, bCanEverAffectNavigation: false, RelativeLocation: Vector(Z: -1.0)) in Root
+
+var Faces: int
+var StockWall: StaticMesh
+var Shape: int = -1
+var Concealed: bool = false
+
+fn Prepare(original: StaticMesh) {
+    StockWall = original
+    SetActorEnableCollision(false)
+    Wall.SetCollisionEnabled(ECollisionEnabled.NoCollision)
+    Ground.SetCollisionEnabled(ECollisionEnabled.NoCollision)
+}
+
+fn Draw(edges: int, top: bool, hidden: bool, parts: TiledBlockTerrainTileParts, floorMesh: StaticMesh) {
+    Faces = edges
+    if Ground.StaticMesh != floorMesh {
+        Ground.SetStaticMesh(floorMesh)
+    }
+    if hidden != Concealed {
+        Concealed = hidden
+        SetActorHiddenInGame(hidden)
+    }
+    let key = edges
+    if top {
+        key += 16
+    }
+    if Shape == key {
+        return
+    }
+    Shape = key
+    if edges == 0 {
+        Wall.SetStaticMesh(none)
+    } else if top {
+        Wall.SetStaticMesh(parts.Top)
+    } else {
+        Wall.SetStaticMesh(parts.Full)
+    }
+}

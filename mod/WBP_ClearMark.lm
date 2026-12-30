@@ -1,0 +1,9 @@
+blueprint WBP_ClearMark : UserWidget at /Game/Mods/WhiskerClear/WBP_ClearMark
+
+setting bCanCallInitializedWithoutPlayerContext = true
+
+widget Dot: SizeBox(bOverride_WidthOverride: true, WidthOverride: 30.0, bOverride_HeightOverride: true, HeightOverride: 30.0) {
+    widget Ring: Border(Background: SlateBrush(DrawAs: ESlateBrushDrawType.RoundedBox, TintColor: SlateColor(SpecifiedColor: "#591d14ee"), OutlineSettings: SlateBrushOutlineSettings(CornerRadii: Vector4(X: 15, Y: 15, Z: 15, W: 15), RoundingType: ESlateBrushRoundingType.FixedRadius, Color: SlateColor(SpecifiedColor: "#ffd477ff"), Width: 2.5)), Padding: Margin(Left: 0, Top: 0, Right: 0, Bottom: 0)) {
+        widget Cross: TextBlock(Visibility: ESlateVisibility.HitTestInvisible, Text: "X", Font: SlateFontInfo(FontObject: /Game/Assets/Fonts/Germania_One/GermaniaOne-Regular_Font.GermaniaOne-Regular_Font, Size: 15.0), ColorAndOpacity: SlateColor(SpecifiedColor: "#fff0bc")) slot(HorizontalAlignment: EHorizontalAlignment.HAlign_Center, VerticalAlignment: EVerticalAlignment.VAlign_Center)
+    }
+}

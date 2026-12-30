@@ -1,0 +1,20 @@
+blueprint BP_Startup : Actor at /Game/Mods/WhiskerClear/BP_Startup
+
+on ReceiveBeginPlay {
+    let api = ModAPI.GetModAPI()
+    let options: array<string> = ["Off", "On"]
+    api.RegisterModOptions("WhiskerClear.Enabled", "Whisker Clear - Enable tool", options, "On", "Show Clear beside Bulldoze and enable its shortcut. Turning this off closes Clear and cancels pending selections.")
+
+    RegisterShortcut()
+    let strings: map<name, string> = {
+        "settings.keybind.WhiskerClear": "Whisker Clear",
+        "settings.keybind.WhiskerClear.desc": "Open or close Whisker Clear."
+    }
+    api.AddNewStrings("en", strings)
+}
+
+private fn RegisterShortcut() {
+    // The remapper stores overrides in the player profile. Give Reset to
+    // Defaults a base mapping without writing the player's input config.
+    InputSettings.GetInputSettings().AddActionMapping(InputActionKeyMapping(ActionName: "WhiskerClear", Key: "F7"), false)
+}

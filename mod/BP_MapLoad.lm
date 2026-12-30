@@ -1,0 +1,1965 @@
+blueprint BP_MapLoad : Actor at /Game/Mods/WhiskerClear/BP_MapLoad
+
+use /Game/Mods/WhiskerClear
+
+default PrimaryActorTick.bTickEvenWhenPaused = true
+
+var Sys: ArcoSystems
+var Player: PlayerController_Play
+var Panel: WBP_Clear
+var HudButton: WBP_ClearToggle
+var Enabled: bool = false
+var Shortcut: Key
+var ReservedDelete: Key = "Delete"
+var ReservedConfirm: Key = "Enter"
+var ReservedCancel: Key = "Escape"
+var CanUseShortcut: bool = false
+var ShortcutHeld: bool = false
+var ToolbarRow: UserWidget
+var BulldozeItem: UserWidget
+var NextToolbarCheck: float = 0.0
+var Active: bool = false
+var StrokeHeld: bool = false
+var StrokeSettle: int = 0
+var StrokeRelease: Vector2D
+var StrokeMoved: bool = false
+var CanAdjustDepth: bool = false
+var StrokeBlocked: int = -1
+var StrokeOrigin: Vector2D
+var StrokeStart: int
+var StrokeKeep: int
+var StrokeEnd: int
+var StrokeDepth: int
+var Targets: array<int>
+var Kinds: array<int>
+var Points: array<Vector>
+var BlockStamps: map<int, int>
+var WiresDirty: bool = true
+var LastBlocked: int = -1
+var WireEye: Vector
+var WireRotation: Rotator
+var WireFOV: float
+var WireViewport: Vector2D
+var WireDpi: float
+// Optional native renderer handoff. Local, zero-based cell indices remain
+// available after CancelPending clears the UI selection. No loader needed
+// for the existing fallback, and no save data or per-frame polling here.
+var ClearCutCells: array<int>
+var ClearCutSequence: int = 0
+var ClearCutAck: int = 0
+var ClearNativeReady: bool = false
+// A fresh empty cell also clears the non-Blueprint ore/heat fields.
+var EmptyCell: TerrainCell
+var Tiles: TiledBlockTerrainTiles
+var Patches: map<int, BP_ClearPatch>
+var PatchCells: array<int>
+var PatchCursor: int
+var NextFaceCheck: float
+var LoggedSurfaces: int
+var TimberStore: string = "WhiskerClear.Timbers"
+var LockStore: string = "WhiskerClear.Access"
+
+on ReceiveBeginPlay {
+    SetActorTickEnabled(false)
+    ModAPI.GetModAPI().onLoadingFinished.bind(Loaded)
+}
+
+private fn Loaded() {
+    if KismetSystemLibrary.IsValid(Panel) {
+        return
+    }
+    Sys = GameplayStatics.GetActorOfClass(ArcoSystems)
+    Player = cast(GameplayStatics.GetPlayerController(0), PlayerController_Play)
+    if !KismetSystemLibrary.IsValid(Sys) || !KismetSystemLibrary.IsValid(Player) {
+        return
+    }
+    Panel = create_widget(WBP_Clear, Player)
+    Panel.AddToViewport(65)
+    Panel.SetVisibility(ESlateVisibility.Collapsed)
+    HudButton = create_widget(WBP_ClearToggle, Player)
+    BindControls()
+    RecoverLock()
+    let api = ModAPI.GetModAPI()
+    api.onOptionChanged.bind(OptionChanged)
+    api.optMan.onKeybindUpdated.bind(RefreshShortcut)
+    // The main menu and a loaded colony each own a Settings screen.
+    spawn(BP_MainMenuLoad, GetTransform())
+    SetEnabled(api.ReadModOptionValue("WhiskerClear.Enabled", "On") == "On")
+}
+
+private fn BindControls() {
+    // Bind the real buttons once, after the widget tree is initialized.
+    HudButton.BindHover()
+    HudButton.Toggle.OnClicked.bind(TogglePanel)
+    Panel.Close.OnClicked.bind(ClosePanel)
+    Panel.Surface.OnClicked.bind(Pick)
+    Panel.Surface.OnPressed.bind(BeginStroke)
+    Panel.Surface.OnReleased.bind(EndStroke)
+    Panel.DepthChanged.bind(AdjustStrokeDepth)
+    Panel.ConfirmBtn.OnClicked.bind(ConfirmSelection)
+}
+
+private fn OptionChanged(optionId: string, value: string) {
+    if optionId == "WhiskerClear.Enabled" {
+        SetEnabled(value == "On")
+    }
+}
+
+private fn SetEnabled(active: bool) {
+    if Enabled == active {
+        return
+    }
+    Enabled = active
+    SetActorTickEnabled(active || PatchCells.Length() > 0)
+    if !Enabled {
+        ClosePanel()
+        DetachButton()
+        HudButton.SetVisibility(ESlateVisibility.Collapsed)
+        return
+    }
+    HudButton.SetVisibility(ESlateVisibility.SelfHitTestInvisible)
+    RefreshShortcut()
+    MountButton()
+    RestoreTimbers()
+}
+
+private fn MountButton() {
+    if !Enabled || !KismetSystemLibrary.IsValid(Player) {
+        return
+    }
+    // Rows are created at runtime and may be replaced when switching
+    // categories. Inspect their icons only when the mounted row goes away.
+    if KismetSystemLibrary.IsValid(ToolbarRow) && KismetSystemLibrary.IsValid(BulldozeItem) {
+        if KismetSystemLibrary.IsValid(ToolbarRow.GetParent()) && KismetSystemLibrary.IsValid(BulldozeItem.GetParent()) && KismetSystemLibrary.IsValid(HudButton.GetParent()) {
+            let icon = cast(ArcoFunctionLibrary.GetWidgetFromName(BulldozeItem, "Icon"), Image)
+            if IsBulldoze(icon) {
+                return
+            }
+        }
+        DetachButton()
+    }
+    if !KismetSystemLibrary.IsValid(Player.m_playHud) {
+        return
+    }
+    let toolbar = cast(ArcoFunctionLibrary.GetWidgetFromName(Player.m_playHud, "toolbar"), UserWidget)
+    if !KismetSystemLibrary.IsValid(toolbar) {
+        return
+    }
+    let rows = cast(ArcoFunctionLibrary.GetWidgetFromName(toolbar, "ToolbarEntries"), PanelWidget)
+    if !KismetSystemLibrary.IsValid(rows) {
+        return
+    }
+    for entry in rows.GetAllChildren() {
+        let row = cast(entry, UserWidget)
+        if KismetSystemLibrary.IsValid(row) {
+            let buttons = cast(ArcoFunctionLibrary.GetWidgetFromName(row, "toolbarButtonsRow"), PanelWidget)
+            if KismetSystemLibrary.IsValid(buttons) {
+                if MountOnRow(buttons) {
+                    ToolbarRow = row
+                    return
+                }
+            }
+        }
+    }
+}
+
+private fn IsBulldoze(icon: Image) -> bool {
+    if !KismetSystemLibrary.IsValid(icon) {
+        return false
+    }
+    let texture = WidgetBlueprintLibrary.GetBrushResource(icon.Brush)
+    if !KismetSystemLibrary.IsValid(texture) {
+        return false
+    }
+    return KismetSystemLibrary.GetObjectName(texture) == "icons8-trash-can-64"
+}
+
+private fn MountOnRow(buttons: PanelWidget) -> bool {
+    for child in buttons.GetAllChildren() {
+        let item = cast(child, UserWidget)
+        if KismetSystemLibrary.IsValid(item) {
+            let icon = cast(ArcoFunctionLibrary.GetWidgetFromName(item, "Icon"), Image)
+            if IsBulldoze(icon) {
+                let native = ArcoFunctionLibrary.GetWidgetFromName(item, "ButtonOverlay")
+                if KismetSystemLibrary.IsValid(native) {
+                    let host = cast(native.GetParent(), Overlay)
+                    if KismetSystemLibrary.IsValid(host) {
+                        DetachButton()
+                        item.ForceLayoutPrepass()
+                        PlaceBesideBulldoze(host, native, HudButton)
+                        BulldozeItem = item
+                        return true
+                    }
+                }
+            }
+        }
+    }
+    return false
+}
+
+private fn PlaceBesideBulldoze(host: Overlay, native: Widget, button: Widget) {
+    // Keep the original hit target and B hint together. Grow this item
+    // instead of inserting an extra entry into the game's indexed array.
+    let original = WidgetLayoutLibrary.SlotAsOverlaySlot(native)
+    original.SetHorizontalAlignment(EHorizontalAlignment.HAlign_Left)
+    let added = host.AddChildToOverlay(button)
+    let width = native.GetDesiredSize().X
+    if width < 1.0 {
+        width = 64.0
+    }
+    added.SetPadding(Margin(Left: width + 16.0, Right: 8.0, Bottom: 2.0))
+    added.SetHorizontalAlignment(EHorizontalAlignment.HAlign_Left)
+    added.SetVerticalAlignment(EVerticalAlignment.VAlign_Center)
+}
+
+private fn DetachButton() {
+    if KismetSystemLibrary.IsValid(BulldozeItem) {
+        let native = ArcoFunctionLibrary.GetWidgetFromName(BulldozeItem, "ButtonOverlay")
+        if KismetSystemLibrary.IsValid(native) {
+            let original = WidgetLayoutLibrary.SlotAsOverlaySlot(native)
+            if KismetSystemLibrary.IsValid(original) {
+                original.SetHorizontalAlignment(EHorizontalAlignment.HAlign_Fill)
+            }
+        }
+    }
+    if KismetSystemLibrary.IsValid(HudButton) {
+        if KismetSystemLibrary.IsValid(HudButton.GetParent()) {
+            HudButton.HideTitle()
+            HudButton.RemoveFromParent()
+        }
+    }
+    ToolbarRow = none
+    BulldozeItem = none
+}
+
+private fn RefreshShortcut() {
+    let options = ModAPI.GetModAPI().optMan
+    Shortcut = options.GetBoundKeyForOptionId("settings.keybind.WhiskerClear", false)
+    CanUseShortcut = Available(Shortcut, options.GetBoundKeyForOptionId("settings.keybind.BulldozeTool", false))
+    ShortcutHeld = Player.IsInputKeyDown(Shortcut) || (Player.IsInputKeyDown("LeftAlt") && Player.IsInputKeyDown("C"))
+}
+
+private fn Available(key: Key, bulldoze: Key) -> bool {
+    if KismetInputLibrary.EqualEqual_KeyKey(key, ReservedConfirm) || KismetInputLibrary.EqualEqual_KeyKey(key, ReservedCancel) {
+        return false
+    }
+    return KismetInputLibrary.Key_IsValid(key) && !KismetInputLibrary.EqualEqual_KeyKey(key, ReservedDelete) && !KismetInputLibrary.EqualEqual_KeyKey(key, bulldoze)
+}
+
+// Check the configured key directly on the player. No wildcard key
+// event or input priority change on the mod actor is needed.
+on ReceiveTick(dt: float) {
+    if PatchCells.Length() > 0 {
+        let clock = GameplayStatics.GetRealTimeSeconds()
+        if clock >= NextFaceCheck {
+            NextFaceCheck = clock + 0.2
+            CheckFaces()
+            if !Enabled && PatchCells.Length() == 0 {
+                SetActorTickEnabled(false)
+            }
+        }
+    }
+    if !Enabled || !KismetSystemLibrary.IsValid(Player) {
+        return
+    }
+    let now = GameplayStatics.GetRealTimeSeconds()
+    if now >= NextToolbarCheck {
+        NextToolbarCheck = now + 0.6
+        MountButton()
+    }
+    if CanUseShortcut {
+        let alt = Player.IsInputKeyDown("LeftAlt") || Player.IsInputKeyDown("RightAlt")
+        if alt {
+            let blocked = Player.IsInputKeyDown("LeftControl") || Player.IsInputKeyDown("RightControl") || Player.IsInputKeyDown("LeftShift") || Player.IsInputKeyDown("RightShift")
+            CheckAltClear(Player.IsInputKeyDown("C"), Player.WasInputKeyJustPressed("C"), blocked)
+        } else {
+            CheckShortcut(Player.IsInputKeyDown(Shortcut), Player.WasInputKeyJustPressed(Shortcut))
+        }
+    }
+    if Active {
+        Panel.CaptureDepth = StrokeHeld || CanAdjustDepth
+        if StrokeHeld {
+            if StrokeSettle > 0 {
+                StrokeSettle -= 1
+                if TraceAtRelease() {
+                    TrackStroke()
+                    StrokeSettle = 0
+                }
+                if StrokeSettle == 0 {
+                    StrokeHeld = false
+                    StrokeMoved = false
+                }
+            } else {
+                TrackStroke()
+            }
+        }
+        if Player.WasInputKeyJustPressed("RightMouseButton") || Player.WasInputKeyJustPressed("Escape") {
+            ClosePanel()
+        } else if Targets.Length() > 0 || StrokeBlocked >= 0 || WiresDirty || LastBlocked >= 0 {
+            UpdateMarkers()
+        }
+    }
+}
+
+// Also catch a short press released between frames. A held key must
+// never toggle repeatedly or leak out of the remapping dialog.
+private fn CheckAltClear(down: bool, pressed: bool, blocked: bool) {
+    // Require a fresh C press so adding Alt to a held C cannot open Clear.
+    if blocked || !pressed {
+        ShortcutHeld = down
+        return
+    }
+    CheckShortcut(down, pressed)
+}
+
+private fn CheckShortcut(down: bool, pressed: bool) {
+    let trigger = (pressed || down) && !ShortcutHeld
+    ShortcutHeld = down
+    if !trigger || !CanUseShortcut {
+        return
+    }
+    let settings = cast(Player.m_state.activeArcoView, UI_SettingsView)
+    if KismetSystemLibrary.IsValid(settings) {
+        if settings.IsVisible() || settings.remappingKey {
+            return
+        }
+    }
+    TogglePanel()
+}
+
+// Only take these two keys while Clear is on screen. Use the same
+// confirmation and cancellation paths as the buttons, including on pause.
+on InputKey(InputKey: "Enter", bConsumeInput: true, bExecuteWhenPaused: true).Pressed {
+    ConfirmKey()
+}
+
+on InputKey(InputKey: "Escape", bConsumeInput: true, bExecuteWhenPaused: true).Pressed {
+    CancelKey()
+}
+
+private fn ConfirmKey() {
+    if !Active || !Enabled || StrokeHeld || Targets.Length() == 0 {
+        return
+    }
+    if KismetSystemLibrary.IsValid(Player.m_state.activeArcoView) {
+        if Player.m_state.activeArcoView.IsVisible() {
+            return
+        }
+    }
+    ConfirmSelection()
+}
+
+private fn CancelKey() {
+    if Active {
+        ClosePanel()
+    }
+}
+
+private fn TogglePanel() {
+    if !Enabled {
+        return
+    }
+    if Active {
+        ClosePanel()
+        return
+    }
+    Active = true
+    if Panel.IsInViewport() {
+        EnableInput(Player)
+    }
+    Panel.SetVisibility(ESlateVisibility.SelfHitTestInvisible)
+    RefreshPrompt("")
+}
+
+private fn ClosePanel() {
+    if Active && Panel.IsInViewport() {
+        DisableInput(Player)
+    }
+    Active = false
+    StrokeHeld = false
+    StrokeMoved = false
+    CancelPending()
+    Panel.SetVisibility(ESlateVisibility.Collapsed)
+}
+
+private fn CancelPending() {
+    CanAdjustDepth = false
+    StrokeBlocked = -1
+    Targets.Clear()
+    Kinds.Clear()
+    Points.Clear()
+    BlockStamps.Clear()
+    Panel.Marks.ClearChildren()
+    Panel.Wires.Clear()
+    Panel.RedWires.Clear()
+    Panel.InvalidateLayoutAndVolatility()
+    WiresDirty = false
+    LastBlocked = -1
+}
+
+private fn RefreshPrompt(message: string) {
+    let count = Targets.Length()
+    if count == 0 {
+        Panel.Prompt("Whisker Clear", "Drag over terrain. Scroll down to dig deeper, up for less. Shift adds.", message, false)
+        return
+    }
+    let title = "Delete " + string(count) + " selected targets?"
+    let trees = 0
+    let plants = 0
+    let rocks = 0
+    let timbers = 0
+    let blocks = 0
+    for kind in Kinds {
+        if kind == 1 {
+            trees += 1
+        } else if kind == 8 {
+            rocks += 1
+        } else if kind == 9 {
+            timbers += 1
+        } else if kind == 32 {
+            blocks += 1
+        } else {
+            plants += 1
+        }
+    }
+    let summary = "Trees " + string(trees) + "   Plants " + string(plants) + "   Rocks " + string(rocks) + "   Timbers " + string(timbers)
+    if blocks > 0 {
+        summary = summary + "   Blocks " + string(blocks)
+    }
+    if count == 1 {
+        title = "Delete " + Description(Kinds[0]) + "?"
+        summary = "Shift-click to add or remove targets."
+    }
+    if timbers > 0 {
+        summary = summary + "   Timbers are hidden only."
+    }
+    if blocks > 0 {
+        let warning = "TEST SAVE ONLY. No undo. Paths and collision may stay stale until reload."
+        // A supporting block owns loose rocks immediately above it. Use
+        // the preview stamps so a later rock change invalidates this offer.
+        for candidate in Targets {
+            if BlockStamps.Contains(candidate) {
+                if BlockStamps[candidate] >= 65536 {
+                    title = "Delete " + string(count) + " selected and surface rocks?"
+                    if count == blocks {
+                        summary = "Blocks " + string(blocks) + "   Includes loose rocks on top."
+                    }
+                    break
+                }
+            }
+        }
+        if message != "" {
+            summary = message
+        }
+        Panel.Prompt(title, summary, warning, true)
+    } else if message == "" {
+        Panel.Prompt(title, summary, "No resource drops or undo.", true)
+    } else {
+        Panel.Prompt(title, summary, message, true)
+    }
+}
+
+// Slate captures the transparent button during a drag, even while paused.
+// Keep OnClicked for ordinary objects and suppress its release after a stroke.
+private fn BeginStroke() {
+    CanAdjustDepth = false
+    StrokeBlocked = -1
+    StrokeHeld = false
+    StrokeSettle = 0
+    StrokeMoved = false
+    if !Enabled || !Active || !KismetSystemLibrary.IsValid(Player) || !KismetSystemLibrary.IsValid(Sys) {
+        return
+    }
+    if !KismetSystemLibrary.IsValid(Sys.m_tiledTerrain) {
+        return
+    }
+    let cursor = Player.m_state.m_cursorCastInfo
+    if int(cursor.terrainResponse) != 2 || KismetSystemLibrary.IsValid(cursor.hitAgent) || KismetSystemLibrary.IsValid(cast(cursor.actorHitByCastToCollision, GridActor)) {
+        return
+    }
+    let idx = Index(cursor.gridPos_terrain)
+    StrokeStart = ColumnTop(idx)
+    if StrokeStart < 0 {
+        return
+    }
+    if GroundKind(idx) > 0 {
+        return
+    }
+    if !Exposed(StrokeStart) {
+        return
+    }
+    if HasMiningOrder(StrokeStart) {
+        return
+    }
+    StrokeOrigin = WidgetLayoutLibrary.GetMousePositionOnViewport()
+    // Fast presses and releases can arrive in one Slate frame. The cursor
+    // cast still identifies the press even if the OS cursor already moved.
+    let press = WidgetLayoutLibrary.ProjectWorldLocationToWidgetPosition(Player, cursor.worldPos_atCollision, false)
+    if press.ReturnValue && (KismetMathLibrary.Abs(press.ScreenPosition.X - StrokeOrigin.X) > 12.0 || KismetMathLibrary.Abs(press.ScreenPosition.Y - StrokeOrigin.Y) > 12.0) {
+        StrokeOrigin = press.ScreenPosition
+    }
+    StrokeKeep = 0
+    if Player.IsInputKeyDown("LeftShift") || Player.IsInputKeyDown("RightShift") {
+        StrokeKeep = Targets.Length()
+    }
+    StrokeEnd = -1
+    StrokeDepth = 1
+    StrokeHeld = true
+}
+
+private fn StrokeCenter(idx: int) -> Vector {
+    let placement = KismetMathLibrary.BreakTransform(FaceTransform(idx))
+    return placement.Location
+}
+
+private fn EndStroke() {
+    if StrokeHeld {
+        TrackStroke()
+        // The controller publishes the new terrain trace after Slate's
+        // release callback. Finish the footprint on that trace.
+        if StrokeMoved {
+            StrokeRelease = WidgetLayoutLibrary.GetMousePositionOnViewport()
+            StrokeSettle = 5
+        } else {
+            StrokeHeld = false
+        }
+    }
+}
+
+private fn TraceAtRelease() -> bool {
+    let cursor = Player.m_state.m_cursorCastInfo
+    let hit = WidgetLayoutLibrary.ProjectWorldLocationToWidgetPosition(Player, cursor.worldPos_atCollision, false)
+    return hit.ReturnValue && KismetMathLibrary.Abs(hit.ScreenPosition.X - StrokeRelease.X) < 12.0 && KismetMathLibrary.Abs(hit.ScreenPosition.Y - StrokeRelease.Y) < 12.0
+}
+
+private fn TrackStroke() {
+    let mouse = WidgetLayoutLibrary.GetMousePositionOnViewport()
+    if StrokeSettle > 0 {
+        mouse = StrokeRelease
+    }
+    let dx = KismetMathLibrary.Abs(mouse.X - StrokeOrigin.X)
+    let dy = mouse.Y - StrokeOrigin.Y
+    if !StrokeMoved {
+        if dx < 8.0 && KismetMathLibrary.Abs(dy) < 8.0 {
+            return
+        }
+        StrokeMoved = true
+    }
+    // The game's terrain trace supplies both grid axes, including the
+    // effect of camera rotation. Vertical mouse motion never sets depth.
+    let cursor = Player.m_state.m_cursorCastInfo
+    let finish = -1
+    if int(cursor.terrainResponse) == 2 && !KismetSystemLibrary.IsValid(cursor.hitAgent) && !KismetSystemLibrary.IsValid(cast(cursor.actorHitByCastToCollision, GridActor)) {
+        finish = Index(cursor.gridPos_terrain)
+    }
+    if finish < 0 {
+        if StrokeEnd != -2 {
+            StrokeEnd = -2
+            CanAdjustDepth = false
+            RejectStroke(StrokeKeep, -1, "Finish the drag on dry terrain.")
+        }
+        return
+    }
+    if finish != StrokeEnd {
+        StrokeEnd = finish
+        CanAdjustDepth = true
+        PreviewStroke(StrokeStart, finish, StrokeDepth, StrokeKeep)
+    }
+}
+
+// Keep the last footprint fixed after release. No mouse trace or new
+// actor selection is required when changing only the number of layers.
+private fn AdjustStrokeDepth(delta: int) {
+    if !Active || !Enabled || delta == 0 || !KismetSystemLibrary.IsValid(Sys) {
+        return
+    }
+    if !CanAdjustDepth {
+        if !StrokeHeld || StrokeSettle > 0 || StrokeMoved {
+            return
+        }
+        StrokeEnd = StrokeStart
+    }
+    let depth = KismetMathLibrary.Clamp(StrokeDepth + delta, 1, 127)
+    if depth == StrokeDepth || StrokeEnd < 0 {
+        return
+    }
+    if StrokeHeld {
+        StrokeMoved = true
+    }
+    CanAdjustDepth = true
+    StrokeDepth = depth
+    PreviewStroke(StrokeStart, StrokeEnd, depth, StrokeKeep)
+}
+
+private fn RejectStroke(keep: int, blocked: int, message: string) {
+    while Targets.Length() > keep {
+        RemoveTargetAt(Targets.Length() - 1)
+    }
+    StrokeBlocked = blocked
+    RefreshPrompt(message)
+}
+
+private fn PreviewStroke(start: int, finish: int, depth: int, keep: int) {
+    if keep < 0 || keep > Targets.Length() || start < 0 || finish < 0 || depth < 1 || !KismetSystemLibrary.IsValid(Sys.m_tiledTerrain) {
+        return
+    }
+    StrokeBlocked = -1
+    while Targets.Length() > keep {
+        RemoveTargetAt(Targets.Length() - 1)
+    }
+    if depth > 1 && !ClearNativeReady {
+        RefreshPrompt("Deep cuts require Play-With-Clear.cmd. Scroll back to one layer.")
+        return
+    }
+    let size = Sys.m_terrain.Extent
+    let layer = size.X * size.Y
+    if layer <= 0 || Sys.m_terrain.Cells2D.Length() != layer || Sys.m_terrain.Cells.Length() != layer * size.Z || start >= Sys.m_terrain.Cells.Length() || finish >= Sys.m_terrain.Cells.Length() {
+        CanAdjustDepth = false
+        RefreshPrompt("Terrain changed. Start a new selection.")
+        return
+    }
+    let a = DataPos(start)
+    let b = DataPos(finish)
+    let width = KismetMathLibrary.Abs_Int(b.X - a.X) + 1
+    let length = KismetMathLibrary.Abs_Int(b.Y - a.Y) + 1
+    let dimensions = string(width) + " x " + string(length) + " x " + string(depth)
+    if depth > 127 || width * length > 1024 / depth {
+        RefreshPrompt(dimensions + " exceeds 1024 blocks. Reduce the area or depth.")
+        return
+    }
+    let xStep = 1
+    let yStep = 1
+    if b.X < a.X {
+        xStep = -1
+    }
+    if b.Y < a.Y {
+        yStep = -1
+    }
+    // Walk every grid column once. Each column starts at its own surface
+    // so a one-layer pass follows the land, even across a cliff edge.
+    let i = 0
+    while i < width * length {
+        let x = a.X + (i % width) * xStep
+        let y = a.Y + (i / width) * yStep
+        let column = y * size.X + x
+        let idx = ColumnTop(column)
+        if idx < 0 {
+            let surface = int(Sys.m_terrain.Cells2D[column].SurfaceHeight)
+            let blocked = column + layer * KismetMathLibrary.Clamp(surface, 0, size.Z - 1)
+            RejectStroke(keep, blocked, dimensions + " blocked. Choose dry land.")
+            return
+        }
+        let j = 0
+        while j < depth {
+            if idx < layer {
+                RejectStroke(keep, idx, dimensions + " reaches the map floor. Reduce depth.")
+                return
+            }
+            if !BlockStamps.Contains(idx) {
+                if BlockStamps.Length() >= 1024 {
+                    RejectStroke(keep, idx, "Select at most 1024 terrain blocks in total.")
+                    return
+                }
+                let occupied = GroundKind(idx)
+                if occupied > 0 || Targets.Find(idx) >= 0 {
+                    RejectStroke(keep, idx, dimensions + " blocked by an occupied cell.")
+                    return
+                }
+                if !RecordTarget(idx, 32, StrokeCenter(idx), true) {
+                    RejectStroke(keep, idx, dimensions + " blocked. Check ladders, water or mine orders.")
+                    return
+                }
+            }
+            idx -= layer
+            j += 1
+        }
+        i += 1
+    }
+    RefreshPrompt(dimensions + "   Added " + string(Targets.Length() - keep) + " blocks. Scroll for depth.")
+}
+
+private fn Pick() {
+    if StrokeMoved {
+        if !StrokeHeld {
+            StrokeMoved = false
+        }
+        return
+    }
+    if !Enabled || !Active || !KismetSystemLibrary.IsValid(Player) || !KismetSystemLibrary.IsValid(Sys) {
+        return
+    }
+    let cursor = Player.m_state.m_cursorCastInfo
+    let multi = Player.IsInputKeyDown("LeftShift") || Player.IsInputKeyDown("RightShift")
+    if !multi {
+        CancelPending()
+    }
+    if KismetSystemLibrary.IsValid(cursor.hitAgent) {
+        RefreshPrompt("Whiskers and structures cannot be cleared.")
+        return
+    }
+    let actor = cast(cursor.actorHitByCastToCollision, GridActor)
+    if KismetSystemLibrary.IsValid(actor) {
+        if actor.PrefabInfo.prefabKey == "MineIndicator" {
+            RefreshPrompt("Cancel the existing Mine order before clearing this block.")
+        } else {
+            RefreshPrompt("Whiskers and structures cannot be cleared.")
+        }
+        return
+    }
+    PickCell(int(cursor.terrainResponse), cursor.gridPos_vegetation, cursor.gridPos_terrain, cursor.worldPos_atCollision, multi)
+}
+
+private fn PickCell(hit: int, vegetation: IntVector, floor: IntVector, point: Vector, multi: bool) {
+    if hit == 1 || hit == 3 {
+        let plant = Index(vegetation)
+        let crop = GroundKind(plant)
+        if crop == 1 || crop == 2 || crop == 4 {
+            SelectTarget(plant, crop, point, multi)
+            return
+        }
+        RefreshPrompt("Only wild plants without a harvesting job can be cleared.")
+        return
+    }
+    if hit != 2 {
+        RefreshPrompt("Aim at a wild plant, loose rocks or the floor beside mine timbers.")
+        return
+    }
+    let idx = Index(floor)
+    if idx >= 0 {
+        let kind = GroundKind(idx)
+        if kind > 0 {
+            SelectTarget(idx, kind, point, multi)
+            return
+        }
+        let above = Index(IntVector(X: floor.X, Y: floor.Y, Z: floor.Z + 1))
+        if MaskTimbers(above, false) > 0 {
+            SelectTarget(above, 9, point, multi)
+            return
+        }
+        if MaskTimbers(idx, false) > 0 {
+            SelectTarget(idx, 9, point, multi)
+            return
+        }
+        // The cliff trace can land several levels below its exposed rim.
+        // Snap within the same XY column only. Preserve Shift-removal of
+        // an already marked lower level and its dependent levels.
+        let target = ColumnTop(idx)
+        if multi && BlockStamps.Contains(idx) {
+            target = idx
+        }
+        if target < 0 {
+            RefreshPrompt("Choose a dry column with solid ground underneath.")
+            return
+        }
+        if KismetSystemLibrary.IsValid(Sys.m_tiledTerrain) {
+            SelectTarget(target, 32, StrokeCenter(target), multi)
+        } else {
+            SelectTarget(target, 32, point, multi)
+        }
+    } else {
+        RefreshPrompt("That click was outside the terrain. Aim at a visible tile.")
+    }
+}
+
+private fn StillValid(idx: int, kind: int) -> bool {
+    if kind == 32 {
+        if !BlockStamps.Contains(idx) {
+            return false
+        }
+        if !Exposed(idx) {
+            return false
+        }
+        if BlockStamp(idx) != BlockStamps[idx] {
+            return false
+        }
+        return !HasMiningOrder(idx)
+    }
+    if kind == 9 {
+        return MaskTimbers(idx, false) > 0
+    }
+    if kind != 1 && kind != 2 && kind != 4 && kind != 8 {
+        return false
+    }
+    if GroundKind(idx) != kind {
+        return false
+    }
+    if kind == 8 {
+        return true
+    }
+    return !HasWork(idx)
+}
+
+private fn SelectTarget(idx: int, kind: int, point: Vector, multi: bool) {
+    CanAdjustDepth = false
+    StrokeBlocked = -1
+    if RecordTarget(idx, kind, point, multi) {
+        // A terrain click also forms a one-column footprint. Leave object
+        // clicks and Shift deselection independent of excavation depth.
+        if kind == 32 {
+            StrokeStart = idx
+            StrokeEnd = idx
+            StrokeKeep = Targets.Length() - 1
+            StrokeDepth = 1
+            CanAdjustDepth = true
+        }
+        RefreshPrompt("")
+    }
+}
+
+private fn RemoveTargetAt(old: int) {
+    WiresDirty = true
+    if Kinds[old] != 32 {
+        let ordinal = 0
+        let j = 0
+        while j < old {
+            if Kinds[j] != 32 {
+                ordinal += 1
+            }
+            j += 1
+        }
+        if ordinal < Panel.Marks.GetChildrenCount() {
+            Panel.Marks.RemoveChildAt(ordinal)
+        }
+    }
+    BlockStamps.Remove(Targets[old])
+    Targets.Remove(old)
+    Kinds.Remove(old)
+    Points.Remove(old)
+}
+
+private fn RecordTarget(idx: int, kind: int, point: Vector, multi: bool) -> bool {
+    let old = Targets.Find(idx)
+    if multi && old >= 0 {
+        // A deeper cut depends on every selected layer above it.
+        if Kinds[old] == 32 {
+            let size = Sys.m_terrain.Extent
+            let layer = size.X * size.Y
+            let i = Targets.Length() - 1
+            while i > old {
+                if Kinds[i] == 32 && Targets[i] < idx && Targets[i] % layer == idx % layer {
+                    RemoveTargetAt(i)
+                }
+                i -= 1
+            }
+        }
+        RemoveTargetAt(old)
+        RefreshPrompt("")
+        return false
+    }
+    if kind == 32 {
+        if HasMiningOrder(idx) {
+            RefreshPrompt("Cancel the existing Mine order before clearing this block.")
+            return false
+        }
+        let surface = ColumnTop(idx)
+        if !multi && surface != idx {
+            RefreshPrompt("Start on the surface and scroll to adjust depth.")
+            return false
+        }
+        if !ClearNativeReady && surface > idx {
+            RefreshPrompt("Start with Play-With-Clear.cmd to select multiple levels.")
+            return false
+        }
+        if !Exposed(idx) {
+            RefreshPrompt("Choose a dry surface block with solid ground underneath, away from ladders.")
+            return false
+        }
+        if !multi {
+            CancelPending()
+        }
+        BlockStamps.Add(idx, BlockStamp(idx))
+    } else if !StillValid(idx, kind) {
+        RefreshPrompt("This target has changed or a harvesting job is using it.")
+        return false
+    }
+    if !multi && kind != 32 {
+        CancelPending()
+    }
+    Targets.Add(idx)
+    Kinds.Add(kind)
+    Points.Add(point)
+    WiresDirty = true
+    return true
+}
+
+private fn ObjectMark(point: Vector, ordinal: int) {
+    if ordinal >= Panel.Marks.GetChildrenCount() {
+        let dot = create_widget(WBP_ClearMark, Player)
+        if !KismetSystemLibrary.IsValid(dot) {
+            CancelPending()
+            RefreshPrompt("Could not mark the selection. Nothing cleared.")
+            return
+        }
+        let added = Panel.Marks.AddChildToCanvas(dot)
+        added.SetAutoSize(true)
+        added.SetAlignment(Vector2D(X: 0.5, Y: 0.5))
+    }
+    let screen = WidgetLayoutLibrary.ProjectWorldLocationToWidgetPosition(Player, point, false)
+    let mark = Panel.Marks.GetChildAt(ordinal)
+    if screen.ReturnValue {
+        WidgetLayoutLibrary.SlotAsCanvasSlot(mark).SetPosition(screen.ScreenPosition)
+        mark.SetVisibility(ESlateVisibility.HitTestInvisible)
+    } else {
+        mark.SetVisibility(ESlateVisibility.Collapsed)
+    }
+}
+
+// Project the three camera-facing sides, suppressing internal faces of
+// contiguous selections. No world actors, collision or per-edge widgets.
+private fn OutlineCell(idx: int, center: Vector, half: float, blocked: bool) {
+    let size = Sys.m_terrain.Extent
+    let dx = half
+    let dy = half
+    let nx = idx + 1
+    let ny = idx + size.X
+    if WireEye.X < center.X {
+        dx = -half
+        nx = idx - 1
+    }
+    if WireEye.Y < center.Y {
+        dy = -half
+        ny = idx - size.X
+    }
+    let top = blocked || !BlockStamps.Contains(idx + size.X * size.Y)
+    let sideX = (blocked || !BlockStamps.Contains(nx)) && KismetMathLibrary.Abs(WireEye.X - center.X) > half
+    let sideY = (blocked || !BlockStamps.Contains(ny)) && KismetMathLibrary.Abs(WireEye.Y - center.Y) > half
+    if !top && !sideX && !sideY {
+        return
+    }
+    let a = WidgetLayoutLibrary.ProjectWorldLocationToWidgetPosition(Player, Vector(X: center.X + dx, Y: center.Y + dy, Z: center.Z + half), false)
+    let b = WidgetLayoutLibrary.ProjectWorldLocationToWidgetPosition(Player, Vector(X: center.X + dx, Y: center.Y - dy, Z: center.Z + half), false)
+    let c = WidgetLayoutLibrary.ProjectWorldLocationToWidgetPosition(Player, Vector(X: center.X - dx, Y: center.Y + dy, Z: center.Z + half), false)
+    if !a.ReturnValue || !b.ReturnValue || !c.ReturnValue {
+        return
+    }
+    if top || sideX {
+        Panel.AddWire(a.ScreenPosition, b.ScreenPosition, blocked)
+    }
+    if top || sideY {
+        Panel.AddWire(a.ScreenPosition, c.ScreenPosition, blocked)
+    }
+    if top {
+        let d = WidgetLayoutLibrary.ProjectWorldLocationToWidgetPosition(Player, Vector(X: center.X - dx, Y: center.Y - dy, Z: center.Z + half), false)
+        if d.ReturnValue {
+            Panel.AddWire(b.ScreenPosition, d.ScreenPosition, blocked)
+            Panel.AddWire(c.ScreenPosition, d.ScreenPosition, blocked)
+        }
+    }
+    if sideX || sideY {
+        let e = WidgetLayoutLibrary.ProjectWorldLocationToWidgetPosition(Player, Vector(X: center.X + dx, Y: center.Y + dy, Z: center.Z - half), false)
+        if !e.ReturnValue {
+            return
+        }
+        Panel.AddWire(a.ScreenPosition, e.ScreenPosition, blocked)
+        if sideX {
+            let f = WidgetLayoutLibrary.ProjectWorldLocationToWidgetPosition(Player, Vector(X: center.X + dx, Y: center.Y - dy, Z: center.Z - half), false)
+            if f.ReturnValue {
+                Panel.AddWire(b.ScreenPosition, f.ScreenPosition, blocked)
+                Panel.AddWire(e.ScreenPosition, f.ScreenPosition, blocked)
+            }
+        }
+        if sideY {
+            let g = WidgetLayoutLibrary.ProjectWorldLocationToWidgetPosition(Player, Vector(X: center.X - dx, Y: center.Y + dy, Z: center.Z - half), false)
+            if g.ReturnValue {
+                Panel.AddWire(c.ScreenPosition, g.ScreenPosition, blocked)
+                Panel.AddWire(e.ScreenPosition, g.ScreenPosition, blocked)
+            }
+        }
+    }
+}
+
+private fn UpdateMarkers() {
+    let camera = GameplayStatics.GetPlayerCameraManager(0)
+    if KismetSystemLibrary.IsValid(camera) {
+        let eye = camera.GetCameraLocation()
+        let rotation = camera.GetCameraRotation()
+        let fov = camera.GetFOVAngle()
+        let viewport = WidgetLayoutLibrary.GetViewportSize()
+        let dpi = WidgetLayoutLibrary.GetViewportScale()
+        if !WiresDirty && LastBlocked == StrokeBlocked && fov == WireFOV && dpi == WireDpi && KismetMathLibrary.EqualEqual_Vector2DVector2D(viewport, WireViewport, 0.01) && KismetMathLibrary.EqualEqual_VectorVector(eye, WireEye, 0.001) && KismetMathLibrary.EqualEqual_RotatorRotator(rotation, WireRotation, 0.0001) {
+            return
+        }
+        WireEye = eye
+        WireRotation = rotation
+        WireFOV = fov
+        WireViewport = viewport
+        WireDpi = dpi
+    }
+    LastBlocked = StrokeBlocked
+    WiresDirty = false
+    Panel.Wires.Clear()
+    Panel.RedWires.Clear()
+    let half = Sys.m_tiledTerrain.config.Scale * 50.0
+    let i = 0
+    let ordinal = 0
+    while i < Points.Length() {
+        if Kinds[i] == 32 {
+            OutlineCell(Targets[i], Points[i], half, false)
+        } else {
+            ObjectMark(Points[i], ordinal)
+            ordinal += 1
+        }
+        i += 1
+    }
+    if StrokeBlocked >= 0 {
+        OutlineCell(StrokeBlocked, StrokeCenter(StrokeBlocked), half, true)
+    }
+    Panel.InvalidateLayoutAndVolatility()
+}
+
+private fn ConfirmSelection() {
+    if !Enabled || !Active || StrokeHeld || Targets.Length() == 0 || !KismetSystemLibrary.IsValid(Sys) {
+        return
+    }
+    CanAdjustDepth = false
+    // Query actors only for a confirmed batch containing terrain, never
+    // during normal clicks, cancellation, idle time or each simulation tick.
+    if BlockStamps.Length() > 0 {
+        if !KismetSystemLibrary.IsValid(Sys.m_tiledTerrain) {
+            CancelPending()
+            RefreshPrompt("Cannot verify the terrain. Nothing cleared.")
+            return
+        }
+        let structures = GameplayStatics.GetAllActorsOfClass(GridActor).OutActors
+        let workers = GameplayStatics.GetAllActorsOfClass(Prototype_Agent).OutActors
+        let scale = Sys.m_tiledTerrain.config.Scale * 100.0
+        ConfirmBatch(structures, workers, scale)
+    } else {
+        let emptyStructures: array<GridActor> = []
+        let emptyWorkers: array<Prototype_Agent> = []
+        ConfirmBatch(emptyStructures, emptyWorkers, 0.0)
+    }
+}
+
+private fn ConfirmBatch(structures: array<GridActor>, workers: array<Prototype_Agent>, scale: float) {
+    if !Active || !Enabled || Targets.Length() == 0 {
+        return
+    }
+    let terrainCount = BlockStamps.Length()
+    if terrainCount > 1024 {
+        RefreshPrompt("Select at most 1024 terrain blocks per cut. Nothing cleared.")
+        return
+    }
+    // Validate the full batch before touching any cell. Never substitute
+    // the tile under the pointer when the confirmation button was clicked.
+    let i = 0
+    while i < Targets.Length() {
+        if !StillValid(Targets[i], Kinds[i]) {
+            CancelPending()
+            RefreshPrompt("Selection changed. Nothing cleared. Select the targets again.")
+            return
+        }
+        if Kinds[i] == 32 {
+            // Require the directly overlying block earlier in this same
+            // batch. This guarantees top-down writes even across columns.
+            if !SurfaceMatches(Targets[i]) {
+                let size = Sys.m_terrain.Extent
+                let above = Targets.Find(Targets[i] + size.X * size.Y)
+                if above < 0 || above >= i {
+                    CancelPending()
+                    RefreshPrompt("Select the column from the top down. Nothing cleared.")
+                    return
+                }
+            }
+            if !AreaClear(Targets[i], structures, workers, scale) {
+                CancelPending()
+                RefreshPrompt("A block is occupied or near a ladder. Nothing cleared.")
+                return
+            }
+        }
+        i += 1
+    }
+    // Retain previous cuts until the reader acknowledges their sequence.
+    // Bound the backlog when the native companion is absent.
+    if terrainCount > 0 {
+        if ClearNativeReady && ClearCutAck != ClearCutSequence && ClearCutCells.Length() + terrainCount > 1024 {
+            RefreshPrompt("Wait for the last terrain refresh and confirm again.")
+            return
+        }
+        if ClearCutAck == ClearCutSequence || ClearCutCells.Length() + terrainCount > 1024 {
+            ClearCutCells.Clear()
+        }
+    }
+    let cleared = 0
+    let failed = false
+    i = 0
+    while i < Targets.Length() {
+        let idx = Targets[i]
+        let kind = Kinds[i]
+        if kind == 32 {
+            if BlockStamps[idx] >= 65536 {
+                let extent = Sys.m_terrain.Extent
+                let rock = idx + extent.X * extent.Y
+                // A manually selected deposit uses the normal kind 8
+                // branch once, regardless of ordering in this batch.
+                let manual = Targets.Find(rock)
+                if manual < 0 {
+                    ApplyGround(rock, 8)
+                } else if Kinds[manual] != 8 {
+                    ApplyGround(rock, 8)
+                }
+            }
+            ClearBlock(idx)
+            ClearCutCells.Add(idx)
+            cleared += 1
+        } else if kind == 9 {
+            if ModAPI.GetModAPI().WriteModSaveData(TimberStore, string(idx), "1") {
+                MaskTimbers(idx, true)
+                cleared += 1
+            } else {
+                failed = true
+            }
+        } else if ApplyGround(idx, kind) {
+            cleared += 1
+        }
+        i += 1
+    }
+    let status = "Cleared " + string(cleared) + "."
+    if failed {
+        status = status + " Could not save some timber selections."
+    }
+    if terrainCount > 0 {
+        // Publish only after all edits, including multiple adjacent blocks.
+        ClearCutSequence += 1
+        // The native acknowledgement only confirms queue submission. Report
+        // the completed edits without claiming that the renderer finished.
+        // Keep fallback floors separate from native geometry.
+        if !ClearNativeReady {
+            if RefreshCut() {
+                status = status + " Check the new surface. Reload if paths or collision look wrong."
+            } else {
+                status = status + " Could not redraw all terrain. Save the test copy and reload."
+            }
+        }
+    }
+    CancelPending()
+    RefreshPrompt(status)
+}
+
+// Keep the original terrain and all neighboring cells untouched. Work in
+// local data coordinates, even where a world's grid positions are negative.
+private fn ColumnTop(idx: int) -> int {
+    let size = Sys.m_terrain.Extent
+    let layer = size.X * size.Y
+    if idx < 0 || idx >= Sys.m_terrain.Cells.Length() || layer <= 0 || Sys.m_terrain.Cells2D.Length() != layer {
+        return -1
+    }
+    let column = Sys.m_terrain.Cells2D[idx % layer]
+    let z = int(column.SurfaceHeight)
+    if z < 1 || z > 127 || z >= size.Z || int(column.WaterDepth) != 0 {
+        return -1
+    }
+    return idx % layer + z * layer
+}
+
+private fn SurfaceMatches(idx: int) -> bool {
+    let surface = ColumnTop(idx)
+    return idx >= 0 && surface == idx
+}
+
+private fn BlockStamp(idx: int) -> int {
+    let tile = Sys.m_terrain.Cells[idx]
+    let size = Sys.m_terrain.Extent
+    let above = idx + size.X * size.Y
+    return int(Sys.m_terrain.Cells[above].Rocks) * 65536 + int(tile.TypesAndFlags) * 256 + int(tile.Health)
+}
+
+private fn HasMiningOrder(idx: int) -> bool {
+    for job in Sys.m_worldMeta.mineHarvestables {
+        if KismetSystemLibrary.IsValid(job) {
+            let owner = cast(job.GetOwner(), GridActor)
+            if KismetSystemLibrary.IsValid(owner) {
+                if Index(owner.liveFootprint.rootPosition) == idx {
+                    return true
+                }
+            }
+        }
+    }
+    return false
+}
+
+private fn NearLadder(pos: IntVector, ladder: IntVector) -> bool {
+    return KismetMathLibrary.Abs_Int(pos.X - ladder.X) <= 1 && KismetMathLibrary.Abs_Int(pos.Y - ladder.Y) <= 1 && KismetMathLibrary.Abs_Int(pos.Z - ladder.Z) <= 2
+}
+
+private fn Exposed(idx: int) -> bool {
+    if idx < 0 || idx >= Sys.m_terrain.Cells.Length() {
+        return false
+    }
+    let size = Sys.m_terrain.Extent
+    let layer = size.X * size.Y
+    if size.X <= 0 || size.Y <= 0 || layer <= 0 || idx < layer || idx + layer >= Sys.m_terrain.Cells.Length() || Sys.m_terrain.Cells.Length() != layer * size.Z {
+        return false
+    }
+    let surface = ColumnTop(idx)
+    if surface < idx {
+        return false
+    }
+    // Model only the selected contiguous stack as empty. The real cells
+    // stay untouched until all stamps, orders and occupants are rechecked.
+    if surface > idx {
+        if !ClearNativeReady {
+            return false
+        }
+        let over = idx + layer
+        while over <= surface {
+            if !BlockStamps.Contains(over) {
+                return false
+            }
+            over += layer
+        }
+    }
+    let cell = Sys.m_terrain.Cells[idx]
+    // Require solid ground under the target. Avoid crops, water, pillars,
+    // tunnels, slice-view ceilings and cells already being depleted.
+    if KismetMathLibrary.And_IntInt(int(cell.TypesAndFlags), 96) != 32 || int(cell.Health) == 0 || int(cell.WaterHeight) != 0 || int(cell.Rocks) != 0 {
+        return false
+    }
+    let farm = cell.FarmCellIndex
+    if farm >= 0 && farm < Sys.m_terrain.FarmCells.Length() {
+        if Sys.m_terrain.FarmCells[farm].CellIndex == idx {
+            return false
+        }
+    }
+    if cell.PollutionCellIndex >= 0 && cell.PollutionCellIndex < Sys.m_terrain.PollutionCells.Length() {
+        return false
+    }
+    if cell.DecayCellIndex >= 0 && cell.DecayCellIndex < Sys.m_terrain.DecayCells.Length() {
+        return false
+    }
+    if KismetMathLibrary.And_IntInt(int(Sys.m_terrain.Cells[idx - layer].TypesAndFlags), 32) == 0 {
+        return false
+    }
+    let z = surface + layer
+    while z < layer * size.Z {
+        if z >= Sys.m_terrain.Cells.Length() {
+            return false
+        }
+        let sky = Sys.m_terrain.Cells[z]
+        if KismetMathLibrary.And_IntInt(int(sky.TypesAndFlags), 103) != 0 || int(sky.WaterHeight) != 0 {
+            return false
+        }
+        if int(sky.Rocks) != 0 {
+            if z != surface + layer {
+                return false
+            }
+            if GroundKind(z) != 8 {
+                return false
+            }
+            if HasWork(z) {
+                return false
+            }
+        }
+        z += layer
+    }
+    let pos = WorldCell(idx)
+    for ladder in Sys.m_worldMeta.ladders {
+        if KismetSystemLibrary.IsValid(ladder) {
+            if NearLadder(pos, ladder.liveFootprint.rootPosition) {
+                return false
+            }
+        }
+    }
+    for component in Sys.m_worldMeta.ladders_components {
+        if KismetSystemLibrary.IsValid(component) {
+            if NearLadder(pos, component.m_data.groundCell) {
+                return false
+            }
+        }
+    }
+    return true
+}
+
+private fn WorldCell(idx: int) -> IntVector {
+    let local = DataPos(idx)
+    let origin = Sys.m_terrain.Origin
+    return IntVector(X: local.X + origin.X, Y: local.Y + origin.Y, Z: local.Z + origin.Z)
+}
+
+private fn BlocksDig(actor: GridActor, pos: IntVector) -> bool {
+    let root = actor.liveFootprint.rootPosition
+    if actor.PrefabInfo.prefabKey == "miningLadder" || actor.PrefabInfo.prefabKey == "miningladder_child" {
+        return NearLadder(pos, root)
+    }
+    if root.X == pos.X && root.Y == pos.Y && root.Z >= pos.Z {
+        return true
+    }
+    let test = pos
+    if actor.liveFootprint.IsRelative {
+        test = IntVector(X: pos.X - root.X, Y: pos.Y - root.Y, Z: pos.Z - root.Z)
+    }
+    let top = IntVector(X: test.X, Y: test.Y, Z: test.Z + 1)
+    return actor.liveFootprint.Cells.Contains(test) || actor.liveFootprint.Cells.Contains(top)
+}
+
+private fn OnBlock(point: Vector, cell: IntVector, scale: float) -> bool {
+    let x = float(cell.X) * scale
+    let y = float(cell.Y) * scale
+    let z = float(cell.Z) * scale
+    return point.X >= x && point.X < x + scale && point.Y >= y && point.Y < y + scale && point.Z >= z - scale * 0.5 && point.Z <= z + scale * 2.0
+}
+
+private fn AreaClear(idx: int, structures: array<GridActor>, workers: array<Prototype_Agent>, scale: float) -> bool {
+    if scale <= 0.0 || workers.Length() == 0 || structures.Length() == 0 {
+        return false
+    }
+    let pos = WorldCell(idx)
+    for actor in structures {
+        if KismetSystemLibrary.IsValid(actor) {
+            if BlocksDig(actor, pos) {
+                return false
+            }
+        }
+    }
+    for agent in workers {
+        if KismetSystemLibrary.IsValid(agent) {
+            if OnBlock(agent.m_state.position, pos, scale) {
+                return false
+            }
+        }
+    }
+    return true
+}
+
+// Called synchronously in top-down order after the whole batch validates.
+private fn ClearBlock(idx: int) {
+    let size = Sys.m_terrain.Extent
+    let layer = size.X * size.Y
+    let column = idx % layer
+    // Surveyed, terraformed and previously blocked. No resources remain.
+    let air = EmptyCell
+    air.TypesAndFlags = KismetMathLibrary.Conv_IntToByte(152)
+    air.FarmCellIndex = -1
+    air.PollutionCellIndex = -1
+    air.DecayCellIndex = -1
+    air.Blockage = ETerrainBlockage.XooYooZoo
+    Sys.m_terrain.Cells[idx] = air
+    Sys.m_terrain.Cells2D[column].SurfaceHeight = KismetMathLibrary.Conv_IntToByte(idx / layer - 1)
+    Sys.m_terrain.bRequiresNavigationUpdate = true
+}
+
+// Bits follow the game's four cliff openings (-X, +Y, +X, -Y).
+// Bit 16 means open above. Only a confirmed cut can request a floor.
+private fn Solid(idx: int) -> bool {
+    if idx < 0 || idx >= Sys.m_terrain.Cells.Length() {
+        return false
+    }
+    return KismetMathLibrary.And_IntInt(int(Sys.m_terrain.Cells[idx].TypesAndFlags), 32) != 0
+}
+
+private fn OpenFaces(idx: int) -> int {
+    if !Solid(idx) {
+        return 0
+    }
+    let size = Sys.m_terrain.Extent
+    let pos = DataPos(idx)
+    let bits = 0
+    if pos.X > 0 {
+        if !Solid(idx - 1) {
+            bits += 1
+        }
+    }
+    if pos.Y + 1 < size.Y {
+        if !Solid(idx + size.X) {
+            bits += 2
+        }
+    }
+    if pos.X + 1 < size.X {
+        if !Solid(idx + 1) {
+            bits += 4
+        }
+    }
+    if pos.Y > 0 {
+        if !Solid(idx - size.X) {
+            bits += 8
+        }
+    }
+    if !Solid(idx + size.X * size.Y) {
+        bits += 16
+    }
+    return bits
+}
+
+private fn FaceTransform(idx: int) -> Transform {
+    let cell = WorldCell(idx)
+    let scale = Sys.m_tiledTerrain.config.Scale
+    let step = scale * 100.0
+    let offset = Sys.m_tiledTerrain.config.Offset
+    let center = Vector(X: float(cell.X) * step + offset.X, Y: float(cell.Y) * step + offset.Y, Z: float(cell.Z) * step + offset.Z)
+    return KismetMathLibrary.MakeTransform(center, Rotator(), Vector(X: scale, Y: scale, Z: scale))
+}
+
+private fn NativeCliff(pos: IntVector) -> StaticMesh {
+    let view = Sys.m_tiledTerrain
+    if view.Slices[pos.Z].CliffMeshes.Locations.Contains(pos) {
+        return view.Slices[pos.Z].CliffMeshes.Locations[pos].Mesh
+    }
+    return none
+}
+
+// Keep existing cliff sides. A batch contributes only the sides that
+// used to face deleted cells. Repeated cuts can share the same patch.
+private fn ShowFace(idx: int, bit: int) -> bool {
+    if !Solid(idx) {
+        return true
+    }
+    let pos = DataPos(idx)
+    if pos.Z >= Sys.m_tiledTerrain.Slices.Length() {
+        return false
+    }
+    if !Patches.Contains(idx) {
+        let part = spawn(BP_ClearPatch, FaceTransform(idx), ESpawnActorCollisionHandlingMethod.AlwaysSpawn)
+        if !KismetSystemLibrary.IsValid(part) {
+            return false
+        }
+        part.Prepare(NativeCliff(pos))
+        Patches.Add(idx, part)
+        PatchCells.Add(idx)
+    }
+    return DrawFaces(idx, bit)
+}
+
+private fn DrawFaces(idx: int, added: int) -> bool {
+    let part = Patches[idx]
+    if !KismetSystemLibrary.IsValid(part) {
+        return false
+    }
+    let pos = DataPos(idx)
+    let view = Sys.m_tiledTerrain
+    if pos.Z >= view.Slices.Length() {
+        return false
+    }
+    let open = OpenFaces(idx)
+    let sides = KismetMathLibrary.And_IntInt(open, 15)
+    let keep = KismetMathLibrary.And_IntInt(part.Faces, sides)
+    let needsGround = added == 16 || KismetSystemLibrary.IsValid(part.Ground.StaticMesh)
+    let nativeMesh = NativeCliff(pos)
+    if nativeMesh != part.StockWall {
+        // The normal renderer has replaced the old wall. Let it own
+        // those sides again, retaining only newly cut sides.
+        keep = 0
+        needsGround = added == 16
+        part.StockWall = nativeMesh
+    }
+    let mask = KismetMathLibrary.Or_IntInt(keep, KismetMathLibrary.And_IntInt(added, sides))
+    let floorMesh: StaticMesh = none
+    if needsGround && open >= 16 {
+        if FloorMatches(idx) {
+            floorMesh = Tiles.Blocks[0].Parts[sides].Cover
+        }
+    }
+    if mask == 0 && !KismetSystemLibrary.IsValid(floorMesh) {
+        return false
+    }
+    let hidden = view.Slices[pos.Z].State == ETerrainSliceState.AboveSlice
+    part.Draw(mask, open >= 16, hidden, Tiles.Blocks[0].Parts[mask], floorMesh)
+    return true
+}
+
+// SurfaceMatches excludes layer zero as a dig target. It is still a valid
+// floor. Never keep a backing on a buried or subsequently lowered column.
+private fn FloorMatches(idx: int) -> bool {
+    let size = Sys.m_terrain.Extent
+    let layer = size.X * size.Y
+    if layer <= 0 || Sys.m_terrain.Cells2D.Length() != layer {
+        return false
+    }
+    let col = Sys.m_terrain.Cells2D[idx % layer]
+    return int(col.SurfaceHeight) == idx / layer && int(col.WaterDepth) == 0
+}
+
+private fn RemovePatch(idx: int) {
+    if Patches.Contains(idx) {
+        let part = Patches[idx]
+        if KismetSystemLibrary.IsValid(part) {
+            part.K2_DestroyActor()
+        }
+        Patches.Remove(idx)
+        PatchCells.RemoveItem(idx)
+    }
+}
+
+// Normal mining, fills and cutaway changes can happen while Clear is
+// closed. Reconcile a small, bounded number of temporary faces at a time.
+private fn CheckFaces() {
+    if !KismetSystemLibrary.IsValid(Sys) || !KismetSystemLibrary.IsValid(Tiles) {
+        return
+    }
+    if !KismetSystemLibrary.IsValid(Sys.m_tiledTerrain) {
+        return
+    }
+    let count = KismetMathLibrary.Min(8, PatchCells.Length())
+    while count > 0 && PatchCells.Length() > 0 {
+        if PatchCursor >= PatchCells.Length() {
+            PatchCursor = 0
+        }
+        let idx = PatchCells[PatchCursor]
+        if DrawFaces(idx, 0) {
+            PatchCursor += 1
+        } else {
+            RemovePatch(idx)
+        }
+        count -= 1
+    }
+}
+
+// Slice covers are the cutaway overlay. The actual snowy ground uses the
+// tile set's Plane or variant TopCover, sometimes outside the location map.
+// Collect candidates once per confirmation, never in the patch tick.
+private fn GroundMeshes(view: TiledBlockTerrain) -> array<InstancedStaticMeshComponent> {
+    let result: array<InstancedStaticMeshComponent> = []
+    let covers: map<StaticMesh, bool> = {}
+    for block in Tiles.Blocks {
+        for part in block.Parts {
+            if KismetSystemLibrary.IsValid(part.Cover) {
+                covers.Add(part.Cover, true)
+            }
+        }
+    }
+    let components = view.K2_GetComponentsByClass(InstancedStaticMeshComponent)
+    for component in components {
+        let inst = cast(component, InstancedStaticMeshComponent)
+        if KismetSystemLibrary.IsValid(inst) && KismetSystemLibrary.IsValid(inst.StaticMesh) && covers.Contains(inst.StaticMesh) {
+            result.Add(inst)
+        }
+    }
+    return result
+}
+
+// All stock ground variants have their top at local Z=50. An overlap is
+// only a candidate: edges extend onto nearby tiles, so verify the rendered
+// center and dimensions in world space before touching an instance slot.
+// Result bits: 1 = removed upper surface, 2 = found native lower surface.
+private fn InspectGround(idx: int, meshes: array<InstancedStaticMeshComponent>) -> int {
+    let placement = KismetMathLibrary.BreakTransform(FaceTransform(idx))
+    let half = placement.Scale.Z * 50.0
+    let center = placement.Location
+    let upper = Vector(X: center.X, Y: center.Y, Z: center.Z + half)
+    let lower = Vector(X: center.X, Y: center.Y, Z: center.Z - half)
+    let tolerance = half * 0.05
+    let result = 0
+    for mesh in meshes {
+        // Materialize the query before moving any of its results.
+        let candidates = mesh.GetInstancesOverlappingSphere(center, half + tolerance, true)
+        for index in candidates {
+            let instance = mesh.GetInstanceTransform(index, true)
+            if instance.ReturnValue {
+                let transform = instance.OutInstanceTransform
+                let scale = KismetMathLibrary.BreakTransform(transform).Scale
+                if KismetMathLibrary.EqualEqual_VectorVector(scale, placement.Scale, 0.001) {
+                    let point = KismetMathLibrary.TransformLocation(transform, Vector(Z: 50.0))
+                    if KismetMathLibrary.EqualEqual_VectorVector(point, upper, tolerance) {
+                        if HidePart(mesh, index) {
+                            result = KismetMathLibrary.Or_IntInt(result, 1)
+                        }
+                    } else if KismetMathLibrary.EqualEqual_VectorVector(point, lower, tolerance) {
+                        result = KismetMathLibrary.Or_IntInt(result, 2)
+                    }
+                }
+            }
+        }
+    }
+    return result
+}
+
+private fn RefreshCut() -> bool {
+    let view = Sys.m_tiledTerrain
+    if !KismetSystemLibrary.IsValid(view) {
+        return false
+    }
+    if !KismetSystemLibrary.IsValid(Tiles) {
+        if !KismetSystemLibrary.IsValidClass(view.TerrainTiles) {
+            return false
+        }
+        Tiles = cast(ModAPI.GetModAPI().LoadCdoOfClass(view.TerrainTiles), TiledBlockTerrainTiles)
+    }
+    if !KismetSystemLibrary.IsValid(Tiles) {
+        return false
+    }
+    if Tiles.Blocks.Length() == 0 || view.config.Scale <= 0.0 {
+        return false
+    }
+    if Tiles.Blocks[0].Parts.Length() != 16 {
+        return false
+    }
+    let surfaces = GroundMeshes(view)
+    let ok = true
+    let i = 0
+    while i < Targets.Length() {
+        if Kinds[i] == 32 {
+            if !RefreshCell(Targets[i], surfaces) {
+                ok = false
+            }
+        }
+        i += 1
+    }
+    return ok
+}
+
+private fn RefreshCell(idx: int, surfaces: array<InstancedStaticMeshComponent>) -> bool {
+    let size = Sys.m_terrain.Extent
+    let pos = DataPos(idx)
+    let view = Sys.m_tiledTerrain
+    if pos.Z >= view.Slices.Length() {
+        return false
+    }
+    RemovePatch(idx)
+    let ground = InspectGround(idx, surfaces)
+    if LoggedSurfaces < 3 {
+        let api = ModAPI.GetModAPI()
+        if KismetSystemLibrary.IsValid(api) {
+            let key = string(pos.X) + "," + string(pos.Y) + "," + string(pos.Z)
+            let details = " ground groups=" + string(surfaces.Length()) + " removed=" + string(ground % 2) + " lower=" + string(ground / 2)
+            if view.Slices[pos.Z].CoverMeshes.Locations.Contains(pos) {
+                details += " indexed=" + KismetSystemLibrary.GetObjectName(view.Slices[pos.Z].CoverMeshes.Locations[pos].Mesh)
+            }
+            details += " combined=" + string(KismetSystemLibrary.IsValid(view.Slices[pos.Z].FullCoverBuilder))
+            details += " infinite=" + string(KismetSystemLibrary.IsValid(view.Slices[pos.Z].InfiniteGroundMeshComponent))
+            api.LogMessage("[WhiskerClear] 1.9.0 cut " + key + details, true)
+            LoggedSurfaces += 1
+        }
+    }
+    HideDeletedCell(pos)
+    // One layer below the removed block, never at the old snow height.
+    let below = idx - size.X * size.Y
+    let ok = true
+    if ground < 2 {
+        if !ShowFace(below, 16) {
+            ok = false
+        }
+    } else if Patches.Contains(below) {
+        let patch = Patches[below]
+        if KismetSystemLibrary.IsValid(patch) {
+            patch.Ground.SetStaticMesh(none)
+        }
+        if !DrawFaces(below, 0) {
+            RemovePatch(below)
+        }
+    }
+    if pos.X > 0 {
+        if !ShowFace(idx - 1, 4) {
+            ok = false
+        }
+    }
+    if pos.X + 1 < size.X {
+        if !ShowFace(idx + 1, 1) {
+            ok = false
+        }
+    }
+    if pos.Y > 0 {
+        if !ShowFace(idx - size.X, 2) {
+            ok = false
+        }
+    }
+    if pos.Y + 1 < size.Y {
+        if !ShowFace(idx + size.X, 8) {
+            ok = false
+        }
+    }
+    return ok
+}
+
+private fn HideDeletedCell(pos: IntVector) {
+    let view = Sys.m_tiledTerrain
+    let z = pos.Z
+    if view.Slices[z].CliffMeshes.Locations.Contains(pos) {
+        let cliffRef = view.Slices[z].CliffMeshes.Locations[pos]
+        if view.Slices[z].CliffMeshes.Meshes.Contains(cliffRef.Mesh) {
+            HidePart(view.Slices[z].CliffMeshes.Meshes[cliffRef.Mesh].Meshes, cliffRef.Index)
+        }
+    }
+    if view.Slices[z].CoverMeshes.Locations.Contains(pos) {
+        let coverRef = view.Slices[z].CoverMeshes.Locations[pos]
+        if view.Slices[z].CoverMeshes.Meshes.Contains(coverRef.Mesh) {
+            HidePart(view.Slices[z].CoverMeshes.Meshes[coverRef.Mesh].Meshes, coverRef.Index)
+        }
+    }
+    if view.Slices[z].SliceMeshes.Locations.Contains(pos) {
+        let sliceRef = view.Slices[z].SliceMeshes.Locations[pos]
+        if view.Slices[z].SliceMeshes.Meshes.Contains(sliceRef.Mesh) {
+            HidePart(view.Slices[z].SliceMeshes.Meshes[sliceRef.Mesh].Meshes, sliceRef.Index)
+        }
+    }
+    if view.Slices[z].SliceSideMeshes.Locations.Contains(pos) {
+        let slicesideRef = view.Slices[z].SliceSideMeshes.Locations[pos]
+        if view.Slices[z].SliceSideMeshes.Meshes.Contains(slicesideRef.Mesh) {
+            HidePart(view.Slices[z].SliceSideMeshes.Meshes[slicesideRef.Mesh].Meshes, slicesideRef.Index)
+        }
+    }
+    if view.Slices[z].OreFullMeshes.Locations.Contains(pos) {
+        let orefullRef = view.Slices[z].OreFullMeshes.Locations[pos]
+        if view.Slices[z].OreFullMeshes.Meshes.Contains(orefullRef.Mesh) {
+            HidePart(view.Slices[z].OreFullMeshes.Meshes[orefullRef.Mesh].Meshes, orefullRef.Index)
+        }
+    }
+    if view.Slices[z].OreSliceMeshes.Locations.Contains(pos) {
+        let oresliceRef = view.Slices[z].OreSliceMeshes.Locations[pos]
+        if view.Slices[z].OreSliceMeshes.Meshes.Contains(oresliceRef.Mesh) {
+            HidePart(view.Slices[z].OreSliceMeshes.Meshes[oresliceRef.Mesh].Meshes, oresliceRef.Index)
+        }
+    }
+    if view.Slices[z].OreSliceSideMeshes.Locations.Contains(pos) {
+        let oreslicesideRef = view.Slices[z].OreSliceSideMeshes.Locations[pos]
+        if view.Slices[z].OreSliceSideMeshes.Meshes.Contains(oreslicesideRef.Mesh) {
+            HidePart(view.Slices[z].OreSliceSideMeshes.Meshes[oreslicesideRef.Mesh].Meshes, oreslicesideRef.Index)
+        }
+    }
+    if view.Slices[z].OreTopMeshes.Locations.Contains(pos) {
+        let oretopRef = view.Slices[z].OreTopMeshes.Locations[pos]
+        if view.Slices[z].OreTopMeshes.Meshes.Contains(oretopRef.Mesh) {
+            HidePart(view.Slices[z].OreTopMeshes.Meshes[oretopRef.Mesh].Meshes, oretopRef.Index)
+        }
+    }
+    let res = view.config.PropResolution
+    let p = 0
+    while p < res * res {
+        let propKey = IntVector(X: pos.X * res + p % res, Y: pos.Y * res + p / res, Z: z * res)
+        if view.Slices[z].GrassPropMeshes.Locations.Contains(propKey) {
+            let grasspropRef = view.Slices[z].GrassPropMeshes.Locations[propKey]
+            if view.Slices[z].GrassPropMeshes.Meshes.Contains(grasspropRef.Mesh) {
+                HidePart(view.Slices[z].GrassPropMeshes.Meshes[grasspropRef.Mesh].Meshes, grasspropRef.Index)
+            }
+        }
+        if view.Slices[z].GrassPropWithShadowMeshes.Locations.Contains(propKey) {
+            let grasspropwithshadowRef = view.Slices[z].GrassPropWithShadowMeshes.Locations[propKey]
+            if view.Slices[z].GrassPropWithShadowMeshes.Meshes.Contains(grasspropwithshadowRef.Mesh) {
+                HidePart(view.Slices[z].GrassPropWithShadowMeshes.Meshes[grasspropwithshadowRef.Mesh].Meshes, grasspropwithshadowRef.Index)
+            }
+        }
+        p += 1
+    }
+}
+
+// Cursor coordinates are world grid positions. The terrain and its render
+// slices use array coordinates relative to the map's (often negative) origin.
+private fn Index(pos: IntVector) -> int {
+    let origin = Sys.m_terrain.Origin
+    let size = Sys.m_terrain.Extent
+    let x = pos.X - origin.X
+    let y = pos.Y - origin.Y
+    let z = pos.Z - origin.Z
+    if x < 0 || y < 0 || z < 0 || x >= size.X || y >= size.Y || z >= size.Z {
+        return -1
+    }
+    let idx = (z * size.Y + y) * size.X + x
+    if idx >= Sys.m_terrain.Cells.Length() {
+        return -1
+    }
+    return idx
+}
+
+private fn DataPos(idx: int) -> IntVector {
+    let size = Sys.m_terrain.Extent
+    return IntVector(X: idx % size.X, Y: (idx / size.X) % size.Y, Z: idx / (size.X * size.Y))
+}
+
+private fn GroundKind(idx: int) -> int {
+    if idx < 0 || idx >= Sys.m_terrain.Cells.Length() {
+        return 0
+    }
+    let cell = Sys.m_terrain.Cells[idx]
+    let flags = int(cell.TypesAndFlags)
+    let kind = KismetMathLibrary.And_IntInt(flags, 7)
+    let farm = cell.FarmCellIndex
+    if farm >= 0 && farm < Sys.m_terrain.FarmCells.Length() {
+        if Sys.m_terrain.FarmCells[farm].CellIndex == idx {
+            return 0
+        }
+    }
+    if KismetMathLibrary.And_IntInt(flags, 64) != 0 {
+        return 0
+    }
+    if KismetMathLibrary.And_IntInt(flags, 32) == 0 {
+        if kind == 1 || kind == 2 || kind == 4 {
+            return kind
+        }
+        if kind != 0 {
+            return 0
+        }
+    }
+    if int(cell.Rocks) > 0 {
+        return 8
+    }
+    return 0
+}
+
+private fn HasWork(idx: int) -> bool {
+    for component in Sys.m_worldMeta.harvestableComponents {
+        if KismetSystemLibrary.IsValid(component) {
+            let owner = cast(component.GetOwner(), GridActor)
+            if KismetSystemLibrary.IsValid(owner) {
+                if Index(owner.liveFootprint.rootPosition) == idx {
+                    return true
+                }
+            }
+        }
+    }
+    return false
+}
+
+private fn Description(kind: int) -> string {
+    if kind == 32 {
+        return "one terrain block"
+    }
+    if kind == 1 {
+        return "wild tree"
+    }
+    if kind == 2 {
+        return "berry bush"
+    }
+    if kind == 4 {
+        return "wild flax"
+    }
+    if kind == 9 {
+        return "mine timbers"
+    }
+    return "surface rocks"
+}
+
+private fn ApplyGround(idx: int, expected: int) -> bool {
+    let actual = GroundKind(idx)
+    if expected == 0 || actual != expected {
+        return false
+    }
+    if expected == 8 {
+        Sys.m_terrain.Cells[idx].Rocks = KismetMathLibrary.Conv_IntToByte(0)
+    } else {
+        // Only drop the plant subtype. Keep terrain history, nutrients,
+        // water and the independent resources of the supporting block.
+        let flags = int(Sys.m_terrain.Cells[idx].TypesAndFlags)
+        Sys.m_terrain.Cells[idx].TypesAndFlags = KismetMathLibrary.Conv_IntToByte(KismetMathLibrary.And_IntInt(flags, 248))
+        Sys.m_terrain.Cells[idx].Health = KismetMathLibrary.Conv_IntToByte(0)
+        Sys.m_terrain.bRequiresNavigationUpdate = true
+    }
+    HideGround(idx, expected)
+    return true
+}
+
+// Never call RemoveInstance. The game keeps an index for every visible
+// part in each slice and may subsequently reuse the original slot.
+private fn HidePart(mesh: InstancedStaticMeshComponent, slotId: int) -> bool {
+    if !KismetSystemLibrary.IsValid(mesh) {
+        return false
+    }
+    if slotId < 0 || slotId >= mesh.GetInstanceCount() {
+        return false
+    }
+    let hidden = KismetMathLibrary.MakeTransform(Vector(X: 0.0, Y: 0.0, Z: -100000.0), Rotator(), Vector(X: 0.0, Y: 0.0, Z: 0.0))
+    return mesh.UpdateInstanceTransform(slotId, hidden, false, true, true)
+}
+
+private fn HideGround(idx: int, kind: int) {
+    let view = Sys.m_tiledTerrain
+    if !KismetSystemLibrary.IsValid(view) {
+        return
+    }
+    let pos = DataPos(idx)
+    let z = pos.Z
+    if z < 0 || z >= view.Slices.Length() {
+        return
+    }
+    if kind == 8 {
+        // Scattered props are indexed at a higher resolution on all
+        // three axes. An unscaled key would refer to another tile.
+        let res = view.config.PropResolution
+        let p = 0
+        while p < res * res {
+            let propKey = IntVector(X: pos.X * res + p % res, Y: pos.Y * res + p / res, Z: z * res)
+            if view.Slices[z].RockPropMeshes.Locations.Contains(propKey) {
+                let rock = view.Slices[z].RockPropMeshes.Locations[propKey]
+                if view.Slices[z].RockPropMeshes.Meshes.Contains(rock.Mesh) {
+                    HidePart(view.Slices[z].RockPropMeshes.Meshes[rock.Mesh].Meshes, rock.Index)
+                }
+            }
+            if view.Slices[z].RockPropWithShadowMeshes.Locations.Contains(propKey) {
+                let stone = view.Slices[z].RockPropWithShadowMeshes.Locations[propKey]
+                if view.Slices[z].RockPropWithShadowMeshes.Meshes.Contains(stone.Mesh) {
+                    HidePart(view.Slices[z].RockPropWithShadowMeshes.Meshes[stone.Mesh].Meshes, stone.Index)
+                }
+            }
+            p += 1
+        }
+        return
+    }
+    let part = 0
+    while part < view.Slices[z].PlantMeshes.Length() {
+        if view.Slices[z].PlantMeshes[part].Locations.Contains(pos) {
+            let plant = view.Slices[z].PlantMeshes[part].Locations[pos]
+            if view.Slices[z].PlantMeshes[part].Meshes.Contains(plant.Mesh) {
+                HidePart(view.Slices[z].PlantMeshes[part].Meshes[plant.Mesh].Meshes, plant.Index)
+            }
+        }
+        part += 1
+    }
+}
+
+// Mine beams are generated scenery, indexed on a half-cell grid. Mask
+// only this cell's nine possible contact points in the mine layer.
+private fn MaskTimbers(idx: int, apply: bool) -> int {
+    let view = Sys.m_tiledTerrain
+    if !KismetSystemLibrary.IsValid(view) || idx < 0 || idx >= Sys.m_terrain.Cells.Length() {
+        return 0
+    }
+    let pos = DataPos(idx)
+    let z = pos.Z
+    if z < 0 || z >= view.Slices.Length() {
+        return 0
+    }
+    let count = 0
+    let i = 0
+    while i < 9 {
+        let key = IntVector(X: pos.X * 2 + i % 3 - 1, Y: pos.Y * 2 + i / 3 - 1, Z: z)
+        if view.Slices[z].MineMeshes.Locations.Contains(key) {
+            let beam = view.Slices[z].MineMeshes.Locations[key]
+            if view.Slices[z].MineMeshes.Meshes.Contains(beam.Mesh) {
+                let comp = view.Slices[z].MineMeshes.Meshes[beam.Mesh].Meshes
+                if !apply {
+                    // Hidden posts keep their slot so the game's indices stay
+                    // valid. They must no longer intercept clicks on the floor.
+                    if KismetSystemLibrary.IsValid(comp) {
+                        let instance = comp.GetInstanceTransform(beam.Index, false)
+                        if instance.ReturnValue {
+                            let scale = KismetMathLibrary.BreakTransform(instance.OutInstanceTransform).Scale
+                            if scale.X != 0.0 || scale.Y != 0.0 || scale.Z != 0.0 {
+                                count += 1
+                            }
+                        }
+                    }
+                } else if HidePart(comp, beam.Index) {
+                    count += 1
+                }
+            }
+        }
+        i += 1
+    }
+    return count
+}
+
+private fn RestoreTimbers() {
+    let api = ModAPI.GetModAPI()
+    for key in api.ListModSaveDataKeys(TimberStore) {
+        let idx = int(key)
+        if string(idx) == key && idx >= 0 && idx < Sys.m_terrain.Cells.Length() {
+            MaskTimbers(idx, true)
+        }
+    }
+}
+
+// Restore a lock left by an older save once. Clear no longer unlocks buildings.
+private fn RecoverLock() {
+    let api = ModAPI.GetModAPI()
+    let id = int(api.ReadModSaveData(LockStore, "building", "0"))
+    if id <= 0 {
+        return
+    }
+    let actors = GameplayStatics.GetAllActorsOfClass(GridActor).OutActors
+    for actor in actors {
+        let target = cast(actor, GridActor)
+        if KismetSystemLibrary.IsValid(target) && target.ID == id {
+            if target.PrefabInfo.prefabKey == "warehouse" || target.PrefabInfo.prefabKey == "homeland_factiondock" {
+                target.isPlayerOwned = false
+            }
+        }
+    }
+    api.DeleteModSaveData(LockStore, "building")
+}

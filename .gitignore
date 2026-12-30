@@ -1,0 +1,7 @@
+dist/
+__pycache__/
+*.log
+*.dll
+*.lib
+*.pdb
+*.obj

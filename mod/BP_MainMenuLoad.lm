@@ -1,0 +1,68 @@
+blueprint BP_MainMenuLoad : Actor at /Game/Mods/WhiskerClear/BP_MainMenuLoad
+
+use /Game/Mods/WhiskerClear
+
+default PrimaryActorTick.bTickEvenWhenPaused = true
+
+var NextVisit: float = 0.0
+var Player: PlayerController_Play
+var Clock: WorldTime
+
+on ReceiveBeginPlay {
+    Player = cast(GameplayStatics.GetPlayerController(0), PlayerController_Play)
+    if KismetSystemLibrary.IsValid(Player) {
+        let systems = GameplayStatics.GetActorOfClass(ArcoSystems)
+        if KismetSystemLibrary.IsValid(systems) {
+            Clock = systems.m_worldTime
+        }
+    }
+}
+
+// Settings views are rebuilt when reopened. Use the active view in a
+// colony and only search for nested views in menus, never during play.
+on ReceiveTick(dt: float) {
+    let now = GameplayStatics.GetRealTimeSeconds()
+    if now < NextVisit {
+        return
+    }
+    NextVisit = now + 0.4
+    if KismetSystemLibrary.IsValid(Player) {
+        let active = cast(Player.m_state.activeArcoView, UI_SettingsView)
+        if KismetSystemLibrary.IsValid(active) {
+            AttachTo(active)
+            return
+        }
+        if KismetSystemLibrary.IsValid(Clock) {
+            if !Clock.m_paused && !GameplayStatics.IsGamePaused() {
+                return
+            }
+        }
+    }
+    for widget in WidgetBlueprintLibrary.GetAllWidgetsOfClass(UI_SettingsView, false).FoundWidgets {
+        let settings = cast(widget, UI_SettingsView)
+        if KismetSystemLibrary.IsValid(settings) {
+            AttachTo(settings)
+        }
+    }
+}
+
+private fn AttachTo(settings: UI_SettingsView) {
+    let entries = ArcoFunctionLibrary.GetWidgetFromName(settings, "keybindEntries")
+    if !KismetSystemLibrary.IsValid(entries) {
+        return
+    }
+    let scroll = cast(entries.GetParent(), ScrollBox)
+    if !KismetSystemLibrary.IsValid(scroll) {
+        return
+    }
+    // The game clears keybindEntries after a remap. A sibling in the
+    // same scrolling list survives that refresh and dies with the menu.
+    for child in scroll.GetAllChildren() {
+        if KismetSystemLibrary.IsValid(cast(child, WBP_ClearBinding)) {
+            return
+        }
+    }
+    let row = create_widget(WBP_ClearBinding, GameplayStatics.GetPlayerController(0))
+    scroll.AddChild(row)
+    row.Setup(settings)
+}
